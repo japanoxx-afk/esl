@@ -1,0 +1,13 @@
+@echo off
+rem Build the in-game menu hook DLL with i686 MinGW. Usage: build.cmd [outdir]
+rem Set ESL_CC to the compiler path to override the search.
+setlocal
+set "OUT=%~1"
+if "%OUT%"=="" set "OUT=%~dp0..\dist"
+if not exist "%OUT%" mkdir "%OUT%"
+set "CC=%ESL_CC%"
+if "%CC%"=="" (
+  set "CC=i686-w64-mingw32-gcc"
+  where i686-w64-mingw32-gcc >nul 2>nul || set "CC=%USERPROFILE%\.cache\bg-toolchain\mingw32\bin\i686-w64-mingw32-gcc.exe"
+)
+"%CC%" -O2 -s -shared -static-libgcc -Wall -o "%OUT%\esl_menu.dll" "%~dp0esl_menu.c" -Wl,--kill-at

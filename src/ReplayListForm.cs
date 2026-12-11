@@ -44,8 +44,8 @@ namespace Esl {
         public ReplayListForm(Func<string> gameFolder,string select) {
             this.gameFolder=gameFolder; this.select=select;
             Text="리플레이 목록"; ClientSize=new Size(720,440); MinimumSize=new Size(560,320);
-            StartPosition=FormStartPosition.CenterParent; BackColor=Back; ForeColor=Text1;
-            Font=new Font("맑은 고딕",9f); ShowInTaskbar=false;
+            StartPosition=FormStartPosition.CenterScreen; BackColor=Back; ForeColor=Text1;
+            Font=new Font("맑은 고딕",9f); ShowInTaskbar=true;
 
             list.View=View.Details; list.FullRowSelect=true; list.MultiSelect=false; list.HideSelection=false;
             list.BackColor=Panel; list.ForeColor=Text1; list.BorderStyle=BorderStyle.FixedSingle;

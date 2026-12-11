@@ -54,25 +54,25 @@ namespace Esl {
             }){IsBackground=true}.Start();
         }
 
-        public static async Task CheckAsync(Form owner,bool interactive,Action<string> status) {
-            if(busy)return; busy=true;
+        public static async Task<bool> CheckAsync(IWin32Window owner,bool interactive,Action<string> status) {
+            if(busy)return false; busy=true;
             try {
                 status("업데이트 확인 중…");
                 GitRelease release;
                 using(var client=Client()) {
                     client.Timeout=TimeSpan.FromSeconds(15);
                     var res=await client.GetAsync(LatestUrl);
-                    if(res.StatusCode==HttpStatusCode.NotFound) { status("배포된 업데이트가 아직 없습니다."); return; }
+                    if(res.StatusCode==HttpStatusCode.NotFound) { status("배포된 업데이트가 아직 없습니다."); return false; }
                     res.EnsureSuccessStatusCode();
                     release=new JavaScriptSerializer().Deserialize<GitRelease>(await res.Content.ReadAsStringAsync());
                 }
                 var latest=release==null||release.draft||release.prerelease?null:ParseTag(release.tag_name);
                 if(latest==null)throw new IOException("릴리스 정보를 읽을 수 없습니다.");
-                if(latest<=new Version(AppInfo.Version)) { status("최신 버전입니다 (v"+AppInfo.Version+")."); return; }
+                if(latest<=new Version(AppInfo.Version)) { status("최신 버전입니다 (v"+AppInfo.Version+")."); return false; }
 
                 string notes=(release.body??"").Trim(); if(notes.Length>800)notes=notes.Substring(0,800)+"…";
                 if(MessageBox.Show(owner,"새 런처 v"+latest+"이(가) 있습니다. (현재 v"+AppInfo.Version+")\n\n"+notes+"\n\n지금 업데이트할까요?",
-                    "런처 업데이트",MessageBoxButtons.YesNo,MessageBoxIcon.Information)!=DialogResult.Yes) { status("업데이트를 건너뛰었습니다."); return; }
+                    "런처 업데이트",MessageBoxButtons.YesNo,MessageBoxIcon.Information)!=DialogResult.Yes) { status("업데이트를 건너뛰었습니다."); return false; }
 
                 string exe=Application.ExecutablePath,dir=Path.GetDirectoryName(exe);
                 string download=Path.Combine(dir,AppInfo.LauncherAsset+".download");
@@ -94,11 +94,13 @@ namespace Esl {
                 Log.Write("업데이트 설치: v"+AppInfo.Version+" → v"+latest);
                 Process.Start(new ProcessStartInfo(exe,"--updated"){UseShellExecute=false,WorkingDirectory=dir});
                 Application.Exit();
+                return true;
             } catch(UnauthorizedAccessException ex) {
                 Fail(owner,interactive,status,"런처 폴더에 쓸 권한이 없습니다. 릴리스 페이지에서 직접 받아 주세요.",ex);
             } catch(Exception ex) {
                 Fail(owner,interactive,status,"업데이트 확인 실패: "+ex.Message,ex);
             } finally { busy=false; }
+            return false;
         }
 
         // 실행 중인 EXE는 이름 변경이 가능하므로 .old로 옮긴 뒤 새 파일을 넣고, 실패하면 되돌립니다.
@@ -110,7 +112,7 @@ namespace Esl {
             catch { File.Move(old,exe); throw; }
         }
 
-        static void Fail(Form owner,bool interactive,Action<string> status,string message,Exception ex) {
+        static void Fail(IWin32Window owner,bool interactive,Action<string> status,string message,Exception ex) {
             Log.Write(message+" "+ex);
             status(message);
             if(interactive) {
