@@ -132,6 +132,7 @@ static void install(void) {
     for(unsigned i=0;i<sizeof s/sizeof *s;i++)
         if(!patchCall(s[i].site,s[i].hook)) { logLine("patch failed at %08lX",s[i].site); return; }
     logLine("menu hook installed");
+    wideInstall();
     replayInstall();
 }
 

@@ -31,7 +31,7 @@ namespace Esl {
 
         // record: 전투를 자동으로 녹화합니다. playReplay: 시작하자마자 이 리플레이를 재생합니다.
         // skipIntro: 시작 영상(HQ팀 로고)을 건너뛰고 바로 메인 메뉴로 갑니다.
-        public void Start(string gameFolder,bool record,string playReplay,bool skipIntro) {
+        public void Start(string gameFolder,bool record,string playReplay,bool skipIntro,bool wide) {
             string dll=ExtractHookDll();
             string exe=Path.Combine(gameFolder,AppInfo.GameExe);
             // 아래 값은 주입된 DLL(native/esl_replay.c)이 읽습니다. 게임은 런처의 환경 변수를 물려받습니다.
@@ -43,7 +43,8 @@ namespace Esl {
             Environment.SetEnvironmentVariable("ESL_GAME_SHA256",sha);
             Environment.SetEnvironmentVariable("ESL_REPLAY_PLAY",playReplay);
             Directory.CreateDirectory(ReplayLibrary.UserFolder);
-            Process=Launch(exe,gameFolder,skipIntro);
+            if(wide)WideScreen.PrepareDxWnd(gameFolder);
+            Process=Launch(exe,gameFolder,skipIntro,wide);
             Process.EnableRaisingEvents=true;
             Process.Exited+=delegate { stop.Set(); var e=Exited; if(e!=null)e(); };
             Log.Write("게임 실행 pid="+Process.Id);
@@ -75,7 +76,7 @@ namespace Esl {
         static readonly int[] IntroSites={0x424790,0x424760};
         static readonly byte[][] IntroCalls={new byte[]{0xE8,0x9B,0x50,0x0A,0x00},new byte[]{0xE8,0x4B,0xA1,0x0A,0x00}};
         static readonly byte[] Nop5={0x0F,0x1F,0x44,0x00,0x00};
-        static Process Launch(string exe,string folder,bool skipIntro) {
+        static Process Launch(string exe,string folder,bool skipIntro,bool wide) {
             var si=new STARTUPINFO(); si.cb=Marshal.SizeOf(typeof(STARTUPINFO));
             PROCESS_INFORMATION pi;
             if(!CreateProcess(exe,null,IntPtr.Zero,IntPtr.Zero,false,0x4|0x400,IntPtr.Zero,folder,ref si,out pi)) // SUSPENDED|UNICODE_ENVIRONMENT
@@ -83,6 +84,9 @@ namespace Esl {
             try {
                 if(skipIntro)PatchIntro(pi.hProcess);
             } catch(Exception ex) { Log.Write("인트로 건너뛰기 실패: "+ex.Message); }
+            try {
+                if(wide)WideScreen.PatchDisplayMode(pi.hProcess);
+            } catch(Exception ex) { Log.Write("와이드 화면 적용 실패: "+ex.Message); }
             finally {
                 ResumeThread(pi.hThread);
                 CloseHandle(pi.hThread);

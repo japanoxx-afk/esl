@@ -828,6 +828,7 @@ static void drawOverlay(void) {
 }
 
 static int hookPresent(void) {
+    wideFill();
     if(play.active) drawOverlay();
     return ((Fn0)FN_PRESENT)();
 }

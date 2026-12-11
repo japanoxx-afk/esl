@@ -95,6 +95,9 @@ namespace Esl {
             var intro=new ToolStripMenuItem("인트로 영상 건너뛰기"){Checked=settings.SkipIntro,CheckOnClick=true};
             intro.CheckedChanged+=delegate { settings.SkipIntro=intro.Checked; settings.Save(); };
             menu.Items.Add(intro);
+            var wide=new ToolStripMenuItem("와이드 화면 (1024×600)"){Checked=settings.WideScreen,CheckOnClick=true};
+            wide.CheckedChanged+=delegate { settings.WideScreen=wide.Checked; settings.Save(); if(GameRunning)tray.ShowBalloonTip(3000,"ESL 런처","화면 크기는 다음 게임 실행부터 적용됩니다.",ToolTipIcon.Info); };
+            menu.Items.Add(wide);
             var speed=new ToolStripMenuItem("리플레이 시작 배속");
             foreach(int sp in new[]{100,200,400,800}) {
                 int v=sp; var it=new ToolStripMenuItem((v/100)+"배"){Checked=settings.ReplaySpeed==v};
@@ -163,7 +166,7 @@ namespace Esl {
             s.OpenReplaysRequested+=()=>ui.BeginInvoke((Action)(()=>ShowReplays(null)));
             s.Exited+=()=>{ try { ui.BeginInvoke((Action)OnGameExited); } catch {} };
             Environment.SetEnvironmentVariable("ESL_REPLAY_SPEED",settings.ReplaySpeed.ToString());
-            try { s.Start(gameFolder,settings.RecordReplays,playReplay,settings.SkipIntro); session=s; }
+            try { s.Start(gameFolder,settings.RecordReplays,playReplay,settings.SkipIntro,settings.WideScreen); session=s; }
             catch(Exception ex) {
                 Log.Write("게임 실행/메뉴 확장 실패: "+ex);
                 MessageBox.Show("게임 실행 중 문제가 생겼습니다.\n"+ex.Message+"\n\n게임이 실행되었다면 리플레이 버튼 없이 계속 진행됩니다.","ESL 런처",MessageBoxButtons.OK,MessageBoxIcon.Warning);

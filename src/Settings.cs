@@ -10,6 +10,7 @@ namespace Esl {
         public bool RecordReplays=true;
         public bool SkipIntro=true;
         public int ReplaySpeed=100;   // 리플레이 시작 배속(%)
+        public bool WideScreen=false; // 1024×600 와이드 화면
 
         static string FilePath { get { return Path.Combine(AppInfo.DataDirectory,"settings.json"); } }
 
