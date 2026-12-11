@@ -1,0 +1,15 @@
+/* Shared helpers for the ESL launcher hook DLL. */
+#ifndef ESL_HOOK_H
+#define ESL_HOOK_H
+#include <windows.h>
+
+#define THISCALL __attribute__((thiscall))
+
+void logLine(const char *fmt,...);
+int  callTarget(DWORD site,DWORD *target);
+int  patchCall(DWORD site,void *hook);
+
+void replayInstall(void);   /* after the menu hooks are in place */
+void replayOnTitle(void);   /* every time the main menu is (re)built */
+void replayShutdown(void);  /* DLL_PROCESS_DETACH */
+#endif

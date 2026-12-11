@@ -7,6 +7,7 @@ namespace Esl {
     public sealed class Settings {
         public string GameFolder;
         public bool AutoUpdate=true;
+        public bool RecordReplays=true;
 
         static string FilePath { get { return Path.Combine(AppInfo.DataDirectory,"settings.json"); } }
 

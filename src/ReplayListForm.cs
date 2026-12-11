@@ -7,9 +7,11 @@ using System.Linq;
 using System.Windows.Forms;
 
 namespace Esl {
-    // 재생 엔진. 게임 EXE 분석(2단계)이 끝나기 전까지는 파일 검증까지만 수행하고 재생은 하지 않습니다.
+    // 재생: 파일과 게임 버전을 확인한 뒤 런처(LauncherContext)에 넘깁니다.
+    // 실제 기록·재생은 게임에 주입되는 DLL(native/esl_replay.c)이 합니다.
     public static class ReplayEngine {
-        public static bool Available { get { return false; } }
+        public static bool Available { get { return Launch!=null; } }
+        public static Action<IWin32Window,string> Launch;
 
         public static void Play(IWin32Window owner,ReplayInfo info,string gameFolder) {
             if(!info.Valid) { MessageBox.Show(owner,"재생할 수 없는 파일입니다.\n"+info.Error,"리플레이",MessageBoxButtons.OK,MessageBoxIcon.Warning); return; }
@@ -22,10 +24,11 @@ namespace Esl {
                     return;
                 }
             }
-            if(!Available) {
-                MessageBox.Show(owner,"리플레이 재생 엔진은 아직 개발 중입니다.\n파일 형식과 무결성 검사는 통과했습니다.","리플레이",MessageBoxButtons.OK,MessageBoxIcon.Information);
-                return;
+            var sections=ReplayFile.ReadSections(info.Path);
+            if(!sections.ContainsKey(ReplayFile.TagInitialState)) {
+                MessageBox.Show(owner,"시작 상태가 없는 리플레이라 재생할 수 없습니다.","리플레이",MessageBoxButtons.OK,MessageBoxIcon.Warning); return;
             }
+            if(Launch!=null)Launch(owner,info.Path);
         }
     }
 
@@ -95,7 +98,7 @@ namespace Esl {
             }
             list.EndUpdate();
             string folders=String.Join(" · ",ReplayLibrary.Folders(gameFolder()).ToArray());
-            info.Text="저장된 리플레이 "+items.Count+"개   ("+folders+")"+(ReplayEngine.Available?"":"\n녹화·재생 엔진은 개발 중입니다. 지금은 목록 표시와 파일 검사만 동작합니다.");
+            info.Text="저장된 리플레이 "+items.Count+"개   ("+folders+")"+"\n전투는 자동으로 녹화되어 이 목록에 추가됩니다. 재생은 게임 메인 메뉴에서 시작됩니다.";
             UpdateButtons();
         }
 

@@ -38,13 +38,17 @@ namespace Esl {
             ui.CreateControl();
             var menu=new ContextMenuStrip();
             menu.Items.Add("리플레이 목록",null,delegate { ShowReplays(null); });
-            menu.Items.Add("게임 실행",null,delegate { StartGame(); });
+            menu.Items.Add("게임 실행",null,delegate { StartGame(null); });
+            var rec=new ToolStripMenuItem("전투 자동 녹화"){Checked=settings.RecordReplays,CheckOnClick=true};
+            rec.CheckedChanged+=delegate { settings.RecordReplays=rec.Checked; settings.Save(); if(session!=null&&session.Process!=null&&!session.Process.HasExited)tray.ShowBalloonTip(3000,"ESL 런처","녹화 설정은 다음 게임 실행부터 적용됩니다.",ToolTipIcon.Info); };
+            menu.Items.Add(rec);
             menu.Items.Add("게임 폴더 변경",null,delegate { ChooseFolder(); });
             menu.Items.Add("업데이트 확인",null,async delegate { await Updater.CheckAsync(null,true,Status); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("런처 종료",null,delegate { ExitThread(); });
             tray.ContextMenuStrip=menu; tray.Text="ESL 런처 "+AppInfo.Version; tray.Icon=SystemIcons.Application; tray.Visible=true;
             tray.DoubleClick+=delegate { ShowReplays(null); };
+            ReplayEngine.Launch=PlayReplay;
             Start(replay,noGame);
         }
 
@@ -56,7 +60,7 @@ namespace Esl {
             try { tray.Icon=Icon.ExtractAssociatedIcon(Path.Combine(gameFolder,AppInfo.GameExe)); } catch {}
             if(settings.AutoUpdate&&await Updater.CheckAsync(null,false,Status))return; // 새 버전으로 다시 시작
             if(replay!=null||noGame) { ShowReplays(replay); return; }
-            StartGame();
+            StartGame(null);
         }
 
         bool ChooseFolder() {
@@ -72,13 +76,28 @@ namespace Esl {
             return false;
         }
 
-        void StartGame() {
-            if(session!=null&&session.Process!=null&&!session.Process.HasExited) { tray.ShowBalloonTip(3000,"ESL 런처","게임이 이미 실행 중입니다.",ToolTipIcon.Info); return; }
+        bool GameRunning { get { return session!=null&&session.Process!=null&&!session.Process.HasExited; } }
+
+        void PlayReplay(IWin32Window owner,string path) {
+            if(GameRunning) {
+                if(!session.RequestPlay(path)) {
+                    MessageBox.Show(owner,"실행 중인 게임에 리플레이 기능이 설치되지 않았습니다.\n게임을 종료한 뒤 다시 재생해 주세요.","리플레이",MessageBoxButtons.OK,MessageBoxIcon.Warning); return;
+                }
+                if(replays!=null&&!replays.IsDisposed)replays.Hide();
+                tray.ShowBalloonTip(5000,"리플레이","게임 메인 메뉴에서 재생이 시작됩니다. 전투 중이면 메인 메뉴로 나가면 시작됩니다.",ToolTipIcon.Info);
+                return;
+            }
+            if(replays!=null&&!replays.IsDisposed)replays.Hide();
+            StartGame(path);
+        }
+
+        void StartGame(string playReplay) {
+            if(GameRunning) { tray.ShowBalloonTip(3000,"ESL 런처","게임이 이미 실행 중입니다.",ToolTipIcon.Info); return; }
             if(!String.Equals(settings.GameFolder,gameFolder,StringComparison.OrdinalIgnoreCase)) { settings.GameFolder=gameFolder; settings.Save(); }
             var s=new GameSession();
             s.OpenReplaysRequested+=()=>ui.BeginInvoke((Action)(()=>ShowReplays(null)));
             s.Exited+=()=>{ try { ui.BeginInvoke((Action)OnGameExited); } catch {} };
-            try { s.Start(gameFolder); session=s; }
+            try { s.Start(gameFolder,settings.RecordReplays,playReplay); session=s; }
             catch(Exception ex) {
                 Log.Write("게임 실행/메뉴 확장 실패: "+ex);
                 MessageBox.Show("게임 실행 중 문제가 생겼습니다.\n"+ex.Message+"\n\n게임이 실행되었다면 리플레이 버튼 없이 계속 진행됩니다.","ESL 런처",MessageBoxButtons.OK,MessageBoxIcon.Warning);
@@ -87,7 +106,7 @@ namespace Esl {
         }
 
         void OnGameExited() {
-            if(replays!=null&&!replays.IsDisposed&&replays.Visible)return; // 목록을 보고 있으면 닫을 때 종료
+            if(replays!=null&&!replays.IsDisposed&&replays.Visible) { replays.TopMost=false; replays.RefreshList(); return; } // 목록을 보고 있으면 닫을 때 종료
             ExitThread();
         }
 

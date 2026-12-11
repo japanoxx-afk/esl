@@ -8,8 +8,8 @@
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
+#include "esl_hook.h"
 
-#define THISCALL __attribute__((thiscall))
 
 /* 게임 주소 (SHA-256 66a8d235…711e) */
 #define BTN_TEMPLATE   0x01050D18u  /* 카톡오픈방 버튼 (360,488) */
@@ -41,7 +41,7 @@ static HANDLE openEvent;
 static int replayX=473, replayY=488;
 static const char replayText[]="\xB8\xAE\xC7\xC3\xB7\xB9\xC0\xCC"; /* 리플레이 (CP949) */
 
-static void logLine(const char *fmt,...) {
+void logLine(const char *fmt,...) {
     char path[MAX_PATH]; DWORD n=GetEnvironmentVariableA("LOCALAPPDATA",path,MAX_PATH);
     if(!n||n>MAX_PATH-40)return;
     strcat(path,"\\ESL\\menu-hook.log");
@@ -92,17 +92,18 @@ static int THISCALL hookText(void *self,int hdc,int f) {
 static int hookTitleInit(void) {
     int r=((TitleInit)FN_TITLE_INIT)();
     buttonReady=0;
+    replayOnTitle();
     return r;
 }
 
-static int callTarget(DWORD site,DWORD *target) {
+int callTarget(DWORD site,DWORD *target) {
     const unsigned char *p=(const unsigned char*)site;
     if(IsBadReadPtr(p,5)||p[0]!=0xE8)return 0;
     *target=site+5+*(const LONG*)(p+1);
     return 1;
 }
 
-static int patchCall(DWORD site,void *hook) {
+int patchCall(DWORD site,void *hook) {
     DWORD old; LONG rel=(LONG)((DWORD)hook-(site+5));
     if(!VirtualProtect((void*)site,5,PAGE_EXECUTE_READWRITE,&old))return 0;
     *(LONG*)(site+1)=rel;
@@ -131,12 +132,14 @@ static void install(void) {
     for(unsigned i=0;i<sizeof s/sizeof *s;i++)
         if(!patchCall(s[i].site,s[i].hook)) { logLine("patch failed at %08lX",s[i].site); return; }
     logLine("menu hook installed");
+    replayInstall();
 }
 
-__declspec(dllexport) DWORD WINAPI EslMenuVersion(void) { return 1; }
+__declspec(dllexport) DWORD WINAPI EslMenuVersion(void) { return 2; }
 
 BOOL WINAPI DllMain(HINSTANCE inst,DWORD reason,LPVOID reserved) {
     (void)reserved;
     if(reason==DLL_PROCESS_ATTACH) { DisableThreadLibraryCalls(inst); install(); }
+    else if(reason==DLL_PROCESS_DETACH) replayShutdown();
     return TRUE;
 }
