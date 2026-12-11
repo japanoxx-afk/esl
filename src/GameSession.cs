@@ -30,18 +30,20 @@ namespace Esl {
         }
 
         // record: 전투를 자동으로 녹화합니다. playReplay: 시작하자마자 이 리플레이를 재생합니다.
-        public void Start(string gameFolder,bool record,string playReplay) {
+        // skipIntro: 시작 영상(HQ팀 로고)을 건너뛰고 바로 메인 메뉴로 갑니다.
+        public void Start(string gameFolder,bool record,string playReplay,bool skipIntro) {
             string dll=ExtractHookDll();
             string exe=Path.Combine(gameFolder,AppInfo.GameExe);
-            var psi=new ProcessStartInfo(exe){WorkingDirectory=gameFolder,UseShellExecute=false};
-            // 아래 값은 주입된 DLL(native/esl_replay.c)이 읽습니다.
-            psi.EnvironmentVariables["ESL_REPLAY_RECORD"]=record?"1":"0";
-            psi.EnvironmentVariables["ESL_REPLAY_DIR"]=ReplayLibrary.UserFolder;
-            psi.EnvironmentVariables["ESL_LAUNCHER_VERSION"]=AppInfo.Version;
-            try { psi.EnvironmentVariables["ESL_GAME_SHA256"]=ReplayFile.Sha256(exe); } catch(Exception ex) { Log.Write("게임 해시 계산 실패: "+ex.Message); }
-            if(playReplay!=null)psi.EnvironmentVariables["ESL_REPLAY_PLAY"]=playReplay;
+            // 아래 값은 주입된 DLL(native/esl_replay.c)이 읽습니다. 게임은 런처의 환경 변수를 물려받습니다.
+            Environment.SetEnvironmentVariable("ESL_REPLAY_RECORD",record?"1":"0");
+            Environment.SetEnvironmentVariable("ESL_REPLAY_DIR",ReplayLibrary.UserFolder);
+            Environment.SetEnvironmentVariable("ESL_LAUNCHER_VERSION",AppInfo.Version);
+            string sha=null;
+            try { sha=ReplayFile.Sha256(exe); } catch(Exception ex) { Log.Write("게임 해시 계산 실패: "+ex.Message); }
+            Environment.SetEnvironmentVariable("ESL_GAME_SHA256",sha);
+            Environment.SetEnvironmentVariable("ESL_REPLAY_PLAY",playReplay);
             Directory.CreateDirectory(ReplayLibrary.UserFolder);
-            Process=Process.Start(psi);
+            Process=Launch(exe,gameFolder,skipIntro);
             Process.EnableRaisingEvents=true;
             Process.Exited+=delegate { stop.Set(); var e=Exited; if(e!=null)e(); };
             Log.Write("게임 실행 pid="+Process.Id);
@@ -65,6 +67,59 @@ namespace Esl {
             }
             Log.Write("ESL DLL 로드를 확인하지 못해 그대로 주입합니다.");
         }
+
+        // 게임을 멈춘 상태로 만든 뒤, 인트로를 건너뛸 때는 영상을 여는 호출 두 곳을 지우고 실행을 재개합니다.
+        //   0x424790 (상태 0x28) call 0x4C9830 : HQ팀 로고 영상
+        //   0x424760 (상태 0xB4) call 0x4CE8B0 : 오프닝 영상
+        // 영상이 열리지 않으면 재생 상태(0x32, 0xBE)가 곧바로 다음 단계로 넘어가 메인 메뉴가 뜹니다. 게임 파일은 바꾸지 않습니다.
+        static readonly int[] IntroSites={0x424790,0x424760};
+        static readonly byte[][] IntroCalls={new byte[]{0xE8,0x9B,0x50,0x0A,0x00},new byte[]{0xE8,0x4B,0xA1,0x0A,0x00}};
+        static readonly byte[] Nop5={0x0F,0x1F,0x44,0x00,0x00};
+        static Process Launch(string exe,string folder,bool skipIntro) {
+            var si=new STARTUPINFO(); si.cb=Marshal.SizeOf(typeof(STARTUPINFO));
+            PROCESS_INFORMATION pi;
+            if(!CreateProcess(exe,null,IntPtr.Zero,IntPtr.Zero,false,0x4|0x400,IntPtr.Zero,folder,ref si,out pi)) // SUSPENDED|UNICODE_ENVIRONMENT
+                throw new Win32Exception();
+            try {
+                if(skipIntro)PatchIntro(pi.hProcess);
+            } catch(Exception ex) { Log.Write("인트로 건너뛰기 실패: "+ex.Message); }
+            finally {
+                ResumeThread(pi.hThread);
+                CloseHandle(pi.hThread);
+            }
+            var p=Process.GetProcessById(pi.dwProcessId);
+            CloseHandle(pi.hProcess);
+            return p;
+        }
+
+        static void PatchIntro(IntPtr h) {
+            var cur=new byte[5]; UIntPtr n;
+            for(int k=0;k<IntroSites.Length;k++) {
+                if(!ReadProcessMemory(h,(IntPtr)IntroSites[k],cur,(UIntPtr)5,out n))throw new Win32Exception();
+                for(int i=0;i<5;i++)if(cur[i]!=IntroCalls[k][i]) { Log.Write("인트로 호출 위치가 예상과 달라 건너뛰지 않습니다."); return; }
+            }
+            foreach(int site in IntroSites) {
+                uint old;
+                if(!VirtualProtectEx(h,(IntPtr)site,(UIntPtr)5,0x40,out old))throw new Win32Exception();
+                bool ok=WriteProcessMemory(h,(IntPtr)site,Nop5,(UIntPtr)5,out n);
+                VirtualProtectEx(h,(IntPtr)site,(UIntPtr)5,old,out old);
+                if(!ok)throw new Win32Exception();
+            }
+            Log.Write("인트로 영상 건너뛰기 적용");
+        }
+
+        [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+        struct STARTUPINFO {
+            public int cb; public string lpReserved,lpDesktop,lpTitle;
+            public int dwX,dwY,dwXSize,dwYSize,dwXCountChars,dwYCountChars,dwFillAttribute,dwFlags;
+            public short wShowWindow,cbReserved2; public IntPtr lpReserved2,hStdInput,hStdOutput,hStdError;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct PROCESS_INFORMATION { public IntPtr hProcess,hThread; public int dwProcessId,dwThreadId; }
+        [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode)]
+        static extern bool CreateProcess(string app,string cmd,IntPtr pa,IntPtr ta,bool inherit,uint flags,IntPtr env,string dir,ref STARTUPINFO si,out PROCESS_INFORMATION pi);
+        [DllImport("kernel32.dll",SetLastError=true)] static extern uint ResumeThread(IntPtr t);
+        [DllImport("kernel32.dll",SetLastError=true)] static extern bool VirtualProtectEx(IntPtr h,IntPtr addr,UIntPtr size,uint prot,out uint old);
 
         // ESL 모드(ESL2606Core 등)가 게임 코드를 고치는 작업은 메인 메뉴가 뜨기 전에 끝납니다.
         // 그 뒤에 주입해야 서로 같은 위치를 덮어쓰지 않고, 우리 DLL이 고칠 위치를 정확히 확인할 수 있습니다.

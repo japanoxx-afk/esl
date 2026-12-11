@@ -42,6 +42,9 @@ namespace Esl {
             var rec=new ToolStripMenuItem("전투 자동 녹화"){Checked=settings.RecordReplays,CheckOnClick=true};
             rec.CheckedChanged+=delegate { settings.RecordReplays=rec.Checked; settings.Save(); if(session!=null&&session.Process!=null&&!session.Process.HasExited)tray.ShowBalloonTip(3000,"ESL 런처","녹화 설정은 다음 게임 실행부터 적용됩니다.",ToolTipIcon.Info); };
             menu.Items.Add(rec);
+            var intro=new ToolStripMenuItem("인트로 영상 건너뛰기"){Checked=settings.SkipIntro,CheckOnClick=true};
+            intro.CheckedChanged+=delegate { settings.SkipIntro=intro.Checked; settings.Save(); };
+            menu.Items.Add(intro);
             menu.Items.Add("게임 폴더 변경",null,delegate { ChooseFolder(); });
             menu.Items.Add("업데이트 확인",null,async delegate { await Updater.CheckAsync(null,true,Status); });
             menu.Items.Add(new ToolStripSeparator());
@@ -97,7 +100,7 @@ namespace Esl {
             var s=new GameSession();
             s.OpenReplaysRequested+=()=>ui.BeginInvoke((Action)(()=>ShowReplays(null)));
             s.Exited+=()=>{ try { ui.BeginInvoke((Action)OnGameExited); } catch {} };
-            try { s.Start(gameFolder,settings.RecordReplays,playReplay); session=s; }
+            try { s.Start(gameFolder,settings.RecordReplays,playReplay,settings.SkipIntro); session=s; }
             catch(Exception ex) {
                 Log.Write("게임 실행/메뉴 확장 실패: "+ex);
                 MessageBox.Show("게임 실행 중 문제가 생겼습니다.\n"+ex.Message+"\n\n게임이 실행되었다면 리플레이 버튼 없이 계속 진행됩니다.","ESL 런처",MessageBoxButtons.OK,MessageBoxIcon.Warning);

@@ -8,6 +8,7 @@ namespace Esl {
         public string GameFolder;
         public bool AutoUpdate=true;
         public bool RecordReplays=true;
+        public bool SkipIntro=true;
 
         static string FilePath { get { return Path.Combine(AppInfo.DataDirectory,"settings.json"); } }
 
