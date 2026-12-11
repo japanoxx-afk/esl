@@ -36,7 +36,8 @@ namespace Esl {
         readonly Func<string> gameFolder;
         readonly ListView list=new ListView();
         readonly Label info=new Label();
-        readonly Button play=new Button(),refresh=new Button(),openFolder=new Button(),delete=new Button(),close=new Button();
+        readonly Button play=new DarkButton(),refresh=new DarkButton(),openFolder=new DarkButton(),delete=new DarkButton(),options=new DarkButton(),close=new DarkButton();
+        public event Action SettingsRequested;
         readonly FileSystemWatcher watcher;
         readonly Timer debounce=new Timer{Interval=400};
         string select;
@@ -48,7 +49,7 @@ namespace Esl {
 
         public ReplayListForm(Func<string> gameFolder,string select) {
             this.gameFolder=gameFolder; this.select=select;
-            Text="리플레이 목록"; ClientSize=new Size(720,440); MinimumSize=new Size(560,320);
+            Text="리플레이 목록"; ClientSize=new Size(720,440); MinimumSize=new Size(690,320);
             StartPosition=FormStartPosition.CenterScreen; BackColor=Back; ForeColor=Text1;
             Font=new Font("맑은 고딕",9f); ShowInTaskbar=true;
 
@@ -63,13 +64,14 @@ namespace Esl {
             info.Bounds=new Rectangle(12,348,696,40); info.Anchor=AnchorStyles.Bottom|AnchorStyles.Left|AnchorStyles.Right; info.ForeColor=Color.FromArgb(190,180,150);
 
             int x=12;
-            foreach(var t in new[]{Tuple.Create(play,"재생"),Tuple.Create(refresh,"새로고침"),Tuple.Create(openFolder,"폴더 열기"),Tuple.Create(delete,"삭제")}) {
+            foreach(var t in new[]{Tuple.Create(play,"재생"),Tuple.Create(refresh,"새로고침"),Tuple.Create(openFolder,"폴더 열기"),Tuple.Create(delete,"삭제"),Tuple.Create(options,"설정")}) {
                 Style(t.Item1,t.Item2,new Rectangle(x,396,100,32)); x+=108;
             }
             Style(close,"닫기",new Rectangle(608,396,100,32)); close.Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
             play.Click+=delegate { PlaySelected(); }; refresh.Click+=delegate { RefreshList(); };
             openFolder.Click+=delegate { OpenFolder(); }; delete.Click+=delegate { DeleteSelected(); }; close.Click+=delegate { Close(); };
-            Controls.AddRange(new Control[]{list,info,play,refresh,openFolder,delete,close});
+            options.Click+=delegate { if(SettingsRequested!=null)SettingsRequested(); };
+            Controls.AddRange(new Control[]{list,info,play,refresh,openFolder,delete,options,close});
             AcceptButton=play; CancelButton=close;
 
             Directory.CreateDirectory(ReplayLibrary.UserFolder);
