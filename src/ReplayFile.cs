@@ -99,6 +99,33 @@ namespace Esl {
     }
 
     public static class ReplayLibrary {
+        static readonly string[] Nations={"","조선","일본","명"};
+
+        // 0.3.0 기록에는 참가자 정보가 없어 시작 세이브에서 읽습니다:
+        // 맵 크기는 0xD2/0xD4(WORD), 플레이어 표는 [국가, 번호, 컴퓨터, 1<<번호, ~(1<<번호), 번호] 행이 0x3ABC 간격으로 8개.
+        static void FillFromStartState(ReplayMeta meta,Dictionary<uint,byte[]> sections) {
+            if(meta.Players==null)meta.Players=new List<ReplayPlayer>();
+            byte[] s; if(!sections.TryGetValue(ReplayFile.TagInitialState,out s)||s.Length<0x100)return;
+            int w=BitConverter.ToUInt16(s,0xD2),h=BitConverter.ToUInt16(s,0xD4);
+            if(String.IsNullOrEmpty(meta.Map)&&w>=32&&w<=1024&&h>=32&&h<=1024)meta.Map="혼자하기 "+w+"x"+h;
+            const int stride=0x3ABC;
+            for(int i=0;i+stride*7+6<s.Length;i++) {
+                bool ok=true;
+                for(int p=0;p<8&&ok;p++) {
+                    int o=i+p*stride;
+                    ok=s[o+1]==p&&s[o+3]==(byte)(1<<p)&&s[o+4]==(byte)~(1<<p)&&s[o+5]==p;
+                }
+                if(!ok)continue;
+                for(int p=0;p<8;p++) {
+                    int o=i+p*stride, n=s[o];
+                    if(n<1||n>3)continue;
+                    bool human=s[o+2]==0;
+                    meta.Players.Add(new ReplayPlayer{Slot=p,Human=human,Nation=Nations[n],Name=human?"플레이어":"컴퓨터"});
+                }
+                return;
+            }
+        }
+
         public static string UserFolder { get { return Path.Combine(AppInfo.DataDirectory,"Replays"); } }
 
         public static IEnumerable<string> Folders(string gameFolder) {
@@ -125,6 +152,10 @@ namespace Esl {
             var info=new ReplayInfo{Path=path,Size=fi.Length,Modified=fi.LastWriteTime};
             try { using(var s=File.OpenRead(path))info.Meta=ReplayFile.ReadMeta(s); }
             catch(Exception ex) { info.Error=ex.Message; }
+            if(info.Meta!=null&&(info.Meta.Players==null||info.Meta.Players.Count==0)) {
+                try { FillFromStartState(info.Meta,ReplayFile.ReadSections(path)); }
+                catch(Exception ex) { info.Error=ex.Message; }
+            }
             return info;
         }
     }

@@ -53,6 +53,27 @@
 #define DETOUR_EXEC     0x004AE8E1u  /* mov edx,[TICK] right before the "due" test; ESL hooks 0x4AE8EF */
 #define DETOUR_BACK     0x004AE8E7u
 #define TITLE_CODE_LOAD 0x22
+#define FN_TICK_GATE    0x0041C970u  /* returns 1 when the next simulation tick is due */
+#define SITE_TICK_GATE  0x0041C879u
+#define FN_PRESENT      0x0041C370u  /* blits the finished battle frame to the screen */
+#define SITE_PRESENT    0x004246C8u
+#define FN_TICK_MS      0x004165C0u  /* thiscall on 0x669590: milliseconds per tick at the current game speed */
+#define TICK_MS_OBJ     0x00669590u
+#define BACK_SURFACE    0x0104FB2Cu  /* IDirectDrawSurface* the battle frame is drawn into */
+#define GAME_CLOCK      0x009B5210u
+#define GATE_LAST       0x0061D9C0u
+#define PLAYER_NAMES    0x006374C4u  /* 8 x 15 bytes, CP949 */
+#define PLAYER_NAME_LEN 15u
+#define PLAYER_TABLE    0x00956770u  /* 8 x 0x3ABC: +0 nation (1 Joseon, 2 Japan, 3 Ming), +2 computer */
+#define PLAYER_STRIDE   0x3ABCu
+#define MAP_WIDTH       0x00B3DE34u  /* words */
+#define MAP_HEIGHT      0x00B3DE36u
+#define SCENARIO_NO     0x009E1DD8u
+#define VISION_GRID     0x0089D58Eu  /* 8 vision groups x 180 x 180 bytes: 0 seen, 1 explored (fog), 2 never seen */
+#define VISION_GROUP    32400u
+#define LOCAL_PLAYER    0x00B63FC4u
+#define FN_MINIMAP      0x004324E0u  /* thiscall on 0xB3DDA8, redraws the minimap from the local vision */
+#define SITE_MINIMAP    0x0041C85Du
 
 #define SLOT_RECORD     7771
 #define SLOT_PLAY       7772
@@ -67,6 +88,13 @@
 #define TAG_HASHES 3u
 #define TAG_INFO   4u
 #define TAG_END    0xFFFFFFFFu
+#define HASH_VERSION 6      /* bump when hashRanges/hashSkip change: older files only warn on a mismatch */
+
+/* journal records (tmp\\session-<pid>.dat), used to rebuild a recording after a crash */
+#define JR_CMDS    2u
+#define JR_HASHES  3u
+#define JR_TICK    5u
+#define JOURNAL_FLUSH_MS 2000
 
 #pragma pack(push,1)
 typedef struct { DWORD tick; BYTE slot,index; WORD size; BYTE data[QUEUE_ENTRY]; } Cmd;
@@ -80,12 +108,25 @@ typedef int  (*FnSlot)(int);
 typedef int  (*FnPath)(int,char*);
 typedef void (THISCALL *FnThis)(void*);
 
-static struct {
-    int enabled,active,reload;
-    DWORD startTick,lastTick,lastHashTick,startMs;
+typedef DWORD (THISCALL *FnThisRet)(void*);
+
+/* Everything needed to write a .eslreplay; filled live while recording, or from a journal. */
+typedef struct {
+    DWORD startTick,lastTick,tickMs; int reload,net;
     SYSTEMTIME started;
-    char pathA[MAX_PATH]; WCHAR pathW[MAX_PATH];
+    char ver[32],sha[80];
+    char map[96];            /* UTF-8 */
+    char players[1024];      /* UTF-8 JSON array */
+    WCHAR dir[MAX_PATH];     /* output folder ("" = default) */
     Buf start,cmds,hashes;
+} Session;
+
+static struct {
+    int enabled,active;
+    DWORD lastHashTick,lastFlush,flushedCmds,flushedHashes;
+    Session s;
+    HANDLE journal; WCHAR journalW[MAX_PATH];
+    char pathA[MAX_PATH]; WCHAR pathW[MAX_PATH];
 } rec;
 
 static struct {
@@ -97,11 +138,37 @@ static struct {
     DWORD lastTick,lastCmdTick,checks,bad,firstBad,streak,diverged;
     DWORD chunkBad[HASH_CHUNKS];
     int bootOnly;          /* test: load the start state but do not inject (lets the run be recorded) */
+    int hashVersion;       /* from the info section; mismatches stop playback only for the current version */
+    int paused,step,speed; /* speed in percent */
+    int fogOff;            /* spectator view: show the whole map (V toggles) */
+    int notice;            /* 0 none, 1 reached the end, 2 stopped on a desync */
+    DWORD gateClock,tickMs,keys;
+    HFONT font,small;
     char pathA[MAX_PATH]; WCHAR pathW[MAX_PATH];
     HANDLE requestEvent;
 } play;
 
 static int installed;
+static void revealOn(void);
+static void revealOff(void);
+
+/* The "under attack" alert (0x48B7A0) has an 8-second cooldown measured with the wall clock
+ * [0x9B5210] and stores its time and place in hashed memory (0x9741FC, 0x664E00, message text).
+ * Whether it fires then depends on real time, so a replay at another speed - or the same game a
+ * second later - saw different memory. Both reads go to a clock derived from the tick instead. */
+static DWORD tickClock;
+static const DWORD clockSites[]={0x0048B8EBu,0x0048B914u};
+static int patchClockReads(void) {
+    static const BYTE expect[2][6]={{0x8B,0x15,0x10,0x52,0x9B,0x00},{0x8B,0x0D,0x10,0x52,0x9B,0x00}};
+    for(int i=0;i<2;i++) if(memcmp((void*)clockSites[i],expect[i],6)) return 0;
+    for(int i=0;i<2;i++) {
+        BYTE *p=(BYTE*)clockSites[i]; DWORD old;
+        if(!VirtualProtect(p,6,PAGE_EXECUTE_READWRITE,&old))return 0;
+        *(DWORD*)(p+2)=(DWORD)&tickClock;
+        VirtualProtect(p,6,old,&old); FlushInstructionCache(GetCurrentProcess(),p,6);
+    }
+    return 1;
+}
 
 /* ---------- small helpers ---------- */
 
@@ -168,9 +235,11 @@ static const struct { DWORD addr,len,chunks; } hashRanges[]={
  * the local player, 0x4324E0) and wall-clock timers. Found by diffing recorded vs replayed memory. */
 static const struct { DWORD lo,hi; } hashSkip[]={
     {0x008929A0u,0x008929C0u},  /* selection helper */
+    {0x00892EB0u,0x00892F00u},  /* on-screen message: countdown (decremented per drawn frame, 0x4A9E64) and text */
     {0x00892F00u,0x00899400u},  /* pending command, queue, selection list */
     {0x008DCA0Eu,0x008F45BEu},  /* minimap colours (180x180 words) + redraw flags (180x180) */
-    {0x00974204u,0x00974214u},  /* camera jump request */
+    {0x00664E00u,0x00664E10u},  /* seen changing only together with the "under attack" alert */
+    {0x009741FCu,0x00974214u},  /* "under attack" alert: time and place (depends on where the viewer looks), camera jump request */
     {0x00975918u,0x00975924u},  /* timers */
     {0x00B42D7Cu,0x00B42D84u},  /* camera tile */
     {0x00B43724u,0x00B43726u},  /* camera moved flags */
@@ -189,7 +258,10 @@ static void hashState(DWORD *out) {
             DWORD e=c+1==hashRanges[r].chunks?hashRanges[r].addr+hashRanges[r].len:a+step;
             DWORD h=2166136261u;
             for(;a+4<=e;a+=4) {
-                if(skipped(a))continue;
+                if(skipped(a)||skipped(a+1)||skipped(a+2)||skipped(a+3)) {  /* a dword that touches a skipped range: hash its kept bytes */
+                    for(int i=0;i<4;i++)if(!skipped(a+i))h=(h^*(const BYTE*)(a+i))*16777619u;
+                    continue;
+                }
                 h=(h^*(const DWORD*)a)*16777619u;
             }
             for(;a<e;a++)if(!skipped(a))h=(h^*(const BYTE*)a)*16777619u;
@@ -213,52 +285,211 @@ static void dumpState(const char *kind,DWORD tick) {
 
 /* ---------- recording ---------- */
 
-static void recordFinish(const char *why) {
-    if(!rec.active)return;
-    rec.active=0;
-    DWORD ticks=rec.lastTick>rec.startTick?rec.lastTick-rec.startTick:0;
-    DWORD secs=(GetTickCount()-rec.startMs)/1000;
-    if(ticks<MIN_TICKS) {
-        logLine("replay: recording dropped (%s, %lu ticks)",why,ticks);
-        goto done;
+static void sessionFree(Session *s) { bufFree(&s->start); bufFree(&s->cmds); bufFree(&s->hashes); }
+
+/* CP949 game text -> JSON string body in UTF-8 */
+static void jsonText(char *out,int cap,const char *cp949,int maxLen) {
+    char raw[64]; int n=0;
+    while(n<maxLen&&n<(int)sizeof raw-1&&cp949[n])n++;
+    memcpy(raw,cp949,n); raw[n]=0;
+    WCHAR w[64]; int wl=MultiByteToWideChar(949,0,raw,-1,w,64); if(wl<=0)w[0]=0;
+    char u[192]; if(WideCharToMultiByte(CP_UTF8,0,w,-1,u,sizeof u,NULL,NULL)<=0)u[0]=0;
+    int o=0;
+    for(const unsigned char *c=(const unsigned char*)u;*c&&o<cap-7;c++) {
+        if(*c=='"'||*c=='\\') { out[o++]='\\'; out[o++]=*c; }
+        else if(*c<0x20) o+=sprintf(out+o,"\\u%04x",*c);
+        else out[o++]=*c;
     }
+    out[o]=0;
+}
+
+static const char *nationName(int n) {
+    return n==1?"\xEC\xA1\xB0\xEC\x84\xA0":n==2?"\xEC\x9D\xBC\xEB\xB3\xB8":n==3?"\xEB\xAA\x85":"";  /* 조선 일본 명 (UTF-8) */
+}
+
+/* Who plays and on what map, read from the running game for the replay list. */
+static void describeGame(Session *s) {
+    int o=sprintf(s->players,"[");
+    for(int i=0;i<8;i++) {
+        const BYTE *row=(const BYTE*)(PLAYER_TABLE+i*PLAYER_STRIDE);
+        if(row[0]<1||row[0]>3)continue;
+        char name[96]; jsonText(name,sizeof name,(const char*)(PLAYER_NAMES+i*PLAYER_NAME_LEN),PLAYER_NAME_LEN);
+        o+=snprintf(s->players+o,sizeof s->players-o,"%s{\"Slot\":%d,\"Name\":\"%s\",\"Nation\":\"%s\",\"Human\":%s}",
+            o>1?",":"",i,name,nationName(row[0]),row[2]?"false":"true");
+        if(o>=(int)sizeof s->players-200)break;
+    }
+    snprintf(s->players+o,sizeof s->players-o,"]");
+    int w=*(WORD*)MAP_WIDTH,h=*(WORD*)MAP_HEIGHT,sc=*(WORD*)SCENARIO_NO;
+    if(sc) sprintf(s->map,"\xEC\x8B\x9C\xEB\x82\x98\xEB\xA6\xAC\xEC\x98\xA4 %d\xEC\x9E\xA5",sc);  /* 시나리오 N장 */
+    else if(w>0&&w<=1024&&h>0&&h<=1024) sprintf(s->map,"%s %dx%d",s->net?"\xEB\x84\xA4\xED\x8A\xB8\xEC\x9B\x8C\xED\x81\xAC":"\xED\x98\xBC\xEC\x9E\x90\xED\x95\x98\xEA\xB8\xB0",w,h);  /* 네트워크 / 혼자하기 */
+    else s->map[0]=0;
+}
+
+static int writeReplay(Session *s,const char *why) {
+    DWORD ticks=s->lastTick>s->startTick?s->lastTick-s->startTick:0;
+    if(ticks<MIN_TICKS) { logLine("replay: recording dropped (%s, %lu ticks)",why,ticks); return 0; }
+    DWORD secs=(DWORD)((unsigned long long)ticks*(s->tickMs?s->tickMs:60)/1000);
     WCHAR dir[MAX_PATH],path[MAX_PATH],tmp[MAX_PATH];
-    DWORD n=GetEnvironmentVariableW(L"ESL_REPLAY_DIR",dir,MAX_PATH);
-    if(!n||n>=MAX_PATH-40) { if(!dataDir(dir,L"Replays"))goto done; }
-    else CreateDirectoryW(dir,NULL);
-    SYSTEMTIME *t=&rec.started;
+    if(s->dir[0]&&wcslen(s->dir)<MAX_PATH-40) { wcscpy(dir,s->dir); CreateDirectoryW(dir,NULL); }
+    else if(!dataDir(dir,L"Replays")) return 0;
+    SYSTEMTIME *t=&s->started;
     swprintf(path,MAX_PATH,L"%ls\\%04d%02d%02d-%02d%02d%02d.eslreplay",dir,t->wYear,t->wMonth,t->wDay,t->wHour,t->wMinute,t->wSecond);
     swprintf(tmp,MAX_PATH,L"%ls.partial",path);
-
-    char ver[32]="",sha[80]="",meta[1024],info[256];
-    GetEnvironmentVariableA("ESL_LAUNCHER_VERSION",ver,sizeof ver);
-    GetEnvironmentVariableA("ESL_GAME_SHA256",sha,sizeof sha);
-    for(char *c=ver;*c;c++)if(*c=='"'||*c=='\\')*c='_';
-    for(char *c=sha;*c;c++)if(*c=='"'||*c=='\\')*c='_';
-    int ml=sprintf(meta,"{\"FormatVersion\":1,\"LauncherVersion\":\"%s\",\"GameExeSha256\":\"%s\",\"Recorded\":\"%04d-%02d-%02dT%02d:%02d:%02d\",\"Map\":\"\",\"DurationSeconds\":%lu,\"Ticks\":%lu,\"Players\":[]}",
-        ver,sha,t->wYear,t->wMonth,t->wDay,t->wHour,t->wMinute,t->wSecond,secs,ticks);
-    int il=sprintf(info,"engine=1\nstartTick=%lu\nlastTick=%lu\nhashEvery=%d\nhashChunks=%d\nreload=%d\nnet=%d\nend=%s\n",
-        rec.startTick,rec.lastTick,HASH_EVERY,HASH_CHUNKS,rec.reload,isNetGame(),why);
+    for(char *c=s->ver;*c;c++)if(*c=='"'||*c=='\\'||*c<0x20)*c='_';
+    for(char *c=s->sha;*c;c++)if(*c=='"'||*c=='\\'||*c<0x20)*c='_';
+    char meta[2048],info[320];
+    int ml=snprintf(meta,sizeof meta,"{\"FormatVersion\":1,\"LauncherVersion\":\"%s\",\"GameExeSha256\":\"%s\",\"Recorded\":\"%04d-%02d-%02dT%02d:%02d:%02d\",\"Map\":\"%s\",\"DurationSeconds\":%lu,\"Ticks\":%lu,\"Players\":%s}",
+        s->ver,s->sha,t->wYear,t->wMonth,t->wDay,t->wHour,t->wMinute,t->wSecond,s->map,secs,ticks,s->players[0]?s->players:"[]");
+    if(ml<0||ml>=(int)sizeof meta) { logLine("replay: meta too long"); return 0; }
+    int il=sprintf(info,"engine=2\nhashv=%d\nstartTick=%lu\nlastTick=%lu\nhashEvery=%d\nhashChunks=%d\nreload=%d\nnet=%d\ntickMs=%lu\nend=%s\n",
+        HASH_VERSION,s->startTick,s->lastTick,HASH_EVERY,HASH_CHUNKS,s->reload,s->net,s->tickMs,why);
 
     HANDLE h=CreateFileW(tmp,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,0,NULL);
-    if(h==INVALID_HANDLE_VALUE) { logLine("replay: cannot create output (%lu)",GetLastError()); goto done; }
+    if(h==INVALID_HANDLE_VALUE) { logLine("replay: cannot create output (%lu)",GetLastError()); return 0; }
     DWORD tag,len; int ok=writeAll(h,"ESLRPL01",8);
     len=ml; ok=ok&&writeAll(h,&len,4)&&writeAll(h,meta,ml);
     struct { DWORD tag; const void *p; DWORD n; } sec[]={
-        {TAG_START,rec.start.p,rec.start.n},{TAG_CMDS,rec.cmds.p,rec.cmds.n},
-        {TAG_HASHES,rec.hashes.p,rec.hashes.n},{TAG_INFO,info,(DWORD)il}};
+        {TAG_START,s->start.p,s->start.n},{TAG_CMDS,s->cmds.p,s->cmds.n},
+        {TAG_HASHES,s->hashes.p,s->hashes.n},{TAG_INFO,info,(DWORD)il}};
     for(unsigned i=0;i<4&&ok;i++) {
         tag=sec[i].tag; len=sec[i].n;
         ok=writeAll(h,&tag,4)&&writeAll(h,&len,4)&&(!len||writeAll(h,sec[i].p,len));
     }
     tag=TAG_END; ok=ok&&writeAll(h,&tag,4);
+    ok=ok&&FlushFileBuffers(h);
     CloseHandle(h);
-    if(!ok||!MoveFileExW(tmp,path,MOVEFILE_REPLACE_EXISTING)) {
-        logLine("replay: writing failed (%lu)",GetLastError()); DeleteFileW(tmp); goto done;
+    if(!ok||!MoveFileExW(tmp,path,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+        logLine("replay: writing failed (%lu)",GetLastError()); DeleteFileW(tmp); return 0;
     }
-    logLine("replay: saved %lu ticks, %lu commands (%s)",ticks,rec.cmds.n/(DWORD)sizeof(Cmd),why);
-done:
-    bufFree(&rec.start); bufFree(&rec.cmds); bufFree(&rec.hashes);
+    logLine("replay: saved %lu ticks, %lu commands (%s)",ticks,s->cmds.n/(DWORD)sizeof(Cmd),why);
+    return 1;
+}
+
+/* ---------- crash journal ---------- */
+
+#pragma pack(push,1)
+typedef struct {
+    char magic[8]; DWORD size;           /* size of this header */
+    DWORD startTick,tickMs; int reload,net;
+    SYSTEMTIME started;
+    char ver[32],sha[80],map[96],players[1024];
+    WCHAR dir[MAX_PATH];
+    DWORD startLen;                      /* followed by the start save, then records */
+} JournalHead;
+#pragma pack(pop)
+
+static int journalRecord(DWORD type,const void *p,DWORD n) {
+    return writeAll(rec.journal,&type,4)&&writeAll(rec.journal,&n,4)&&(!n||writeAll(rec.journal,p,n));
+}
+
+static void journalOpen(void) {
+    WCHAR dir[MAX_PATH];
+    if(!dataDir(dir,L"tmp"))return;
+    swprintf(rec.journalW,MAX_PATH,L"%ls\\session-%lu.dat",dir,GetCurrentProcessId());
+    rec.journal=CreateFileW(rec.journalW,GENERIC_WRITE,FILE_SHARE_READ,NULL,CREATE_ALWAYS,0,NULL);
+    if(rec.journal==INVALID_HANDLE_VALUE) { rec.journal=NULL; return; }
+    JournalHead *j=(JournalHead*)calloc(1,sizeof *j); if(!j) { CloseHandle(rec.journal); rec.journal=NULL; return; }
+    Session *s=&rec.s;
+    memcpy(j->magic,"ESLSES01",8); j->size=sizeof *j;
+    j->startTick=s->startTick; j->tickMs=s->tickMs; j->reload=s->reload; j->net=s->net; j->started=s->started;
+    memcpy(j->ver,s->ver,sizeof j->ver); memcpy(j->sha,s->sha,sizeof j->sha);
+    memcpy(j->map,s->map,sizeof j->map); memcpy(j->players,s->players,sizeof j->players);
+    memcpy(j->dir,s->dir,sizeof j->dir); j->startLen=s->start.n;
+    int ok=writeAll(rec.journal,j,sizeof *j)&&writeAll(rec.journal,s->start.p,s->start.n);
+    free(j);
+    rec.flushedCmds=rec.flushedHashes=0; rec.lastFlush=GetTickCount();
+    if(!ok) { CloseHandle(rec.journal); rec.journal=NULL; DeleteFileW(rec.journalW); }
+}
+
+static void journalFlush(void) {
+    if(!rec.journal)return;
+    int ok=1;
+    if(rec.s.cmds.n>rec.flushedCmds) { ok=ok&&journalRecord(JR_CMDS,rec.s.cmds.p+rec.flushedCmds,rec.s.cmds.n-rec.flushedCmds); rec.flushedCmds=rec.s.cmds.n; }
+    if(rec.s.hashes.n>rec.flushedHashes) { ok=ok&&journalRecord(JR_HASHES,rec.s.hashes.p+rec.flushedHashes,rec.s.hashes.n-rec.flushedHashes); rec.flushedHashes=rec.s.hashes.n; }
+    ok=ok&&journalRecord(JR_TICK,&rec.s.lastTick,4);
+    rec.lastFlush=GetTickCount();
+    if(!ok) { logLine("replay: journal write failed (%lu)",GetLastError()); CloseHandle(rec.journal); rec.journal=NULL; }
+}
+
+static void journalClose(void) {
+    if(rec.journal) { CloseHandle(rec.journal); rec.journal=NULL; }
+    if(rec.journalW[0]) { DeleteFileW(rec.journalW); rec.journalW[0]=0; }
+}
+
+static int processAlive(DWORD pid) {
+    HANDLE h=OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if(!h)return 0;
+    int alive=WaitForSingleObject(h,0)==WAIT_TIMEOUT;
+    if(alive) {
+        WCHAR img[MAX_PATH]; DWORD n=MAX_PATH;
+        if(QueryFullProcessImageNameW(h,0,img,&n)&&!wcsstr(img,L"Syw2plus"))alive=0;  /* the pid was reused */
+    }
+    CloseHandle(h);
+    return alive;
+}
+
+/* Rebuild recordings from journals left by a game that crashed or was killed. */
+static void recoverJournals(void) {
+    WCHAR dir[MAX_PATH],pat[MAX_PATH],f[MAX_PATH];
+    if(!dataDir(dir,L"tmp"))return;
+    swprintf(pat,MAX_PATH,L"%ls\\session-*.dat",dir);
+    WIN32_FIND_DATAW fd; HANDLE fh=FindFirstFileW(pat,&fd);
+    if(fh!=INVALID_HANDLE_VALUE) do {
+        DWORD pid=wcstoul(fd.cFileName+8,NULL,10);
+        if(!pid||pid==GetCurrentProcessId()||processAlive(pid))continue;
+        swprintf(f,MAX_PATH,L"%ls\\%ls",dir,fd.cFileName);
+        DWORD n=0; BYTE *p=readAll(f,&n,512u<<20);
+        int done=0;
+        if(p&&n>=sizeof(JournalHead)&&!memcmp(p,"ESLSES01",8)&&((JournalHead*)p)->size==sizeof(JournalHead)) {
+            JournalHead *j=(JournalHead*)p;
+            Session s; memset(&s,0,sizeof s);
+            s.startTick=s.lastTick=j->startTick; s.tickMs=j->tickMs; s.reload=j->reload; s.net=j->net; s.started=j->started;
+            memcpy(s.ver,j->ver,sizeof s.ver); memcpy(s.sha,j->sha,sizeof s.sha); memcpy(s.map,j->map,sizeof s.map); memcpy(s.players,j->players,sizeof s.players);
+            memcpy(s.dir,j->dir,sizeof s.dir);
+            s.ver[sizeof s.ver-1]=s.sha[sizeof s.sha-1]=s.map[sizeof s.map-1]=s.players[sizeof s.players-1]=0; s.dir[MAX_PATH-1]=0;
+            DWORD pos=sizeof *j;
+            if(j->startLen<=n-pos) {
+                bufAdd(&s.start,p+pos,j->startLen); pos+=j->startLen;
+                /* records; a torn last record (crash mid-write) is ignored */
+                while(pos+8<=n) {
+                    DWORD type=*(DWORD*)(p+pos),len=*(DWORD*)(p+pos+4);
+                    if(len>n-pos-8)break;
+                    const BYTE *d=p+pos+8;
+                    if(type==JR_CMDS&&len%sizeof(Cmd)==0) bufAdd(&s.cmds,d,len);
+                    else if(type==JR_HASHES&&len%sizeof(HashRec)==0) bufAdd(&s.hashes,d,len);
+                    else if(type==JR_TICK&&len==4) s.lastTick=*(DWORD*)d;
+                    else break;
+                    pos+=8+len;
+                }
+                logLine("replay: recovering a recording left by process %lu",pid);
+                writeReplay(&s,"recovered after a crash");
+                done=1;
+            }
+            sessionFree(&s);
+        }
+        free(p);
+        if(!done)logLine("replay: unreadable journal %ls removed",fd.cFileName);
+        DeleteFileW(f);
+    } while(FindNextFileW(fh,&fd));
+    if(fh!=INVALID_HANDLE_VALUE)FindClose(fh);
+    /* start saves of games that are gone */
+    swprintf(pat,MAX_PATH,L"%ls\\rec-*.dat",dir);
+    fh=FindFirstFileW(pat,&fd);
+    if(fh==INVALID_HANDLE_VALUE)return;
+    do {
+        DWORD pid=wcstoul(fd.cFileName+4,NULL,10);
+        if(!pid||pid==GetCurrentProcessId()||processAlive(pid))continue;
+        swprintf(f,MAX_PATH,L"%ls\\%ls",dir,fd.cFileName); DeleteFileW(f);
+    } while(FindNextFileW(fh,&fd));
+    FindClose(fh);
+}
+
+static void recordFinish(const char *why) {
+    if(!rec.active)return;
+    rec.active=0;
+    writeReplay(&rec.s,why);
+    sessionFree(&rec.s);
+    journalClose();
     DeleteFileW(rec.pathW);
 }
 
@@ -276,11 +507,21 @@ static int recordStart(void) {
     DWORD n=0; BYTE *p=readAll(rec.pathW,&n,64u<<20);
     rec.enabled=1;
     if(!p) { logLine("replay: cannot read start save"); return !net; }
-    rec.start.p=p; rec.start.n=rec.start.cap=n;
-    rec.active=1; rec.reload=!net;
-    rec.startTick=rec.lastTick=*(DWORD*)TICK; rec.lastHashTick=0xFFFFFFFFu;
-    rec.startMs=GetTickCount(); GetLocalTime(&rec.started);
-    logLine("replay: recording from tick %lu (%s, save %lu bytes)",rec.startTick,net?"network":"single",n);
+    Session *s=&rec.s;
+    sessionFree(s); memset(s,0,sizeof *s);
+    s->start.p=p; s->start.n=s->start.cap=n;
+    s->reload=!net; s->net=net;
+    s->startTick=s->lastTick=*(DWORD*)TICK;
+    s->tickMs=((FnThisRet)FN_TICK_MS)((void*)TICK_MS_OBJ);
+    GetLocalTime(&s->started);
+    GetEnvironmentVariableA("ESL_LAUNCHER_VERSION",s->ver,sizeof s->ver);
+    GetEnvironmentVariableA("ESL_GAME_SHA256",s->sha,sizeof s->sha);
+    DWORD dl=GetEnvironmentVariableW(L"ESL_REPLAY_DIR",s->dir,MAX_PATH);
+    if(!dl||dl>=MAX_PATH)s->dir[0]=0;
+    describeGame(s);
+    rec.active=1; rec.lastHashTick=0xFFFFFFFFu;
+    journalOpen();
+    logLine("replay: recording from tick %lu (%s, save %lu bytes, %lu ms/tick, map %s)",s->startTick,net?"network":"single",n,s->tickMs,s->map);
     return !net;
 }
 
@@ -291,7 +532,7 @@ void __attribute__((used,cdecl)) eslOnExecEntry(const BYTE *entry,DWORD due) {
     if(off>=QUEUE_BYTES)return;
     Cmd c; c.tick=*(DWORD*)TICK; c.slot=(BYTE)(off/QUEUE_SLOT); c.index=(BYTE)(off%QUEUE_SLOT/QUEUE_ENTRY);
     c.size=QUEUE_ENTRY; memcpy(c.data,entry,QUEUE_ENTRY);
-    bufAdd(&rec.cmds,&c,sizeof c);
+    bufAdd(&rec.s.cmds,&c,sizeof c);
 }
 
 DWORD eslExecBack=DETOUR_BACK;
@@ -330,7 +571,7 @@ static void playStop(const char *why) {
 static int playOpen(const WCHAR *file) {
     playStop("replaced");
     free(play.file); play.file=NULL; play.fileSize=0;
-    play.cmds=NULL; play.hashes=NULL; play.ncmds=play.nhashes=play.cur=play.hcur=0;
+    play.cmds=NULL; play.hashes=NULL; play.ncmds=play.nhashes=play.cur=play.hcur=0; play.hashVersion=0;
     DWORD size=0; BYTE *p=readAll(file,&size,256u<<20);
     if(!p) { logLine("replay: cannot read %ls",file); return 0; }
     const BYTE *start=NULL; DWORD startLen=0;
@@ -347,6 +588,11 @@ static int playOpen(const WCHAR *file) {
         if(tag==TAG_START) { start=p+pos; startLen=len; }
         else if(tag==TAG_CMDS) { play.cmds=(const Cmd*)(p+pos); play.ncmds=len/sizeof(Cmd); }
         else if(tag==TAG_HASHES) { play.hashes=(const HashRec*)(p+pos); play.nhashes=len/sizeof(HashRec); }
+        else if(tag==TAG_INFO) {
+            char info[512]; DWORD m=len<sizeof info-1?len:sizeof info-1;
+            memcpy(info,p+pos,m); info[m]=0;
+            const char *v=strstr(info,"hashv="); if(v)play.hashVersion=atoi(v+6);
+        }
         pos+=len;
     }
     if(!start) goto bad;
@@ -418,6 +664,9 @@ static void playTick(DWORD tick) {
             if(++play.streak==DESYNC_CHECKS&&!play.diverged) {
                 play.diverged=tick;
                 logLine("replay: DESYNC - state differs for %d checks in a row since tick %lu (chunks %s)",DESYNC_CHECKS,tick-(DESYNC_CHECKS-1)*HASH_EVERY,diff);
+                /* A real desync means what follows is no longer the recorded game: stop and say so.
+                 * Files from an older hash layout only log it (their hashes cover different memory). */
+                if(play.hashVersion==HASH_VERSION) { play.paused=1; play.notice=2; }
             }
         } else play.streak=0;
     }
@@ -425,6 +674,7 @@ static void playTick(DWORD tick) {
         play.finished=1;
         logLine("replay: reached the end of the recording at tick %lu (checks %lu, mismatches %lu, %s)",tick,play.checks,play.bad,play.diverged?"DESYNC":"in sync");
         logChunkStats();
+        play.paused=1; if(play.notice!=2)play.notice=1;
     }
 }
 
@@ -432,28 +682,156 @@ static void playTick(DWORD tick) {
 
 static int hookConsumer(void) {
     DWORD tick=*(DWORD*)TICK;
+    tickClock=tick*50;
     if(play.active) playTick(tick);
     if(rec.active&&(!play.active||testRecPlay)) {
-        if(tick<rec.lastTick) recordFinish("tick went back");
+        if(tick<rec.s.lastTick) recordFinish("tick went back");
         else {
-            rec.lastTick=tick;
+            rec.s.lastTick=tick;
             if(dumpTick&&tick==dumpTick)dumpState("rec",tick);
             if(testStopTick&&tick>=testStopTick) { recordFinish("test stop"); rec.enabled=0; return ((Fn0)FN_CONSUMER)(); }
-            if(tick!=rec.lastHashTick&&(tick-rec.startTick)%HASH_EVERY==0) {
+            if(tick!=rec.lastHashTick&&(tick-rec.s.startTick)%HASH_EVERY==0) {
                 HashRec r; r.tick=tick; r.count=HASH_CHUNKS; hashState(r.h);
-                bufAdd(&rec.hashes,&r,sizeof r); rec.lastHashTick=tick;
+                bufAdd(&rec.s.hashes,&r,sizeof r); rec.lastHashTick=tick;
             }
+            if(GetTickCount()-rec.lastFlush>=JOURNAL_FLUSH_MS)journalFlush();
         }
     }
     return ((Fn0)FN_CONSUMER)();
 }
 
 static int hookBattleFrame(void) {
+    revealOff();   /* the simulation step below must see the real vision */
     if(rec.enabled&&!rec.active&&(!play.active||testRecPlay)&&*(DWORD*)TICK>=START_TICK) {
         if(recordStart())return 0;
     }
-    return ((Fn0)FN_BATTLE_FRAME)();
+    int r=((Fn0)FN_BATTLE_FRAME)();
+    revealOn();    /* drawing until the next frame call shows the whole map */
+    return r;
 }
+
+/* ---------- playback controls and overlay ---------- */
+
+/* Spectator view. The vision grid is simulation state (it is saved and hashed), so it is only
+ * cleared while the frame is drawn and put back before the next simulation step. */
+static BYTE fogSave[VISION_GROUP];
+static BYTE *fogGrid;
+
+static void revealOff(void) {
+    if(fogGrid) { memcpy(fogGrid,fogSave,VISION_GROUP); fogGrid=NULL; }
+}
+static void revealOn(void) {
+    if(fogGrid||!play.active||!play.fogOff||*(WORD*)0x004ED818!=3)return;
+    DWORD me=*(DWORD*)LOCAL_PLAYER; if(me>=8)return;
+    BYTE g=*(BYTE*)(PLAYER_TABLE+me*PLAYER_STRIDE+5); if(g>=8)return;
+    fogGrid=(BYTE*)(VISION_GRID+g*VISION_GROUP);
+    memcpy(fogSave,fogGrid,VISION_GROUP);
+    memset(fogGrid,0,VISION_GROUP);
+}
+
+static int THISCALL hookMinimap(void *self) {
+    revealOn();
+    int r=((int (THISCALL *)(void*))FN_MINIMAP)(self);
+    revealOff();
+    return r;
+}
+
+static int foreground(void) {
+    DWORD pid=0; HWND w=GetForegroundWindow();
+    if(w)GetWindowThreadProcessId(w,&pid);
+    return pid==GetCurrentProcessId();
+}
+
+/* Space pause, '.' one tick, 1/2/3/4 = 1x/2x/4x/8x. Edge-triggered. */
+static void playKeys(void) {
+    static const int vk[]={VK_SPACE,VK_OEM_PERIOD,'1','2','3','4','V'};
+    DWORD now=0;
+    if(foreground())
+        for(int i=0;i<7;i++) if(GetAsyncKeyState(vk[i])&0x8000) now|=1u<<i;
+    DWORD down=now&~play.keys; play.keys=now;
+    if(down&1) { play.paused=!play.paused; play.step=0; if(play.notice==2&&!play.paused)play.notice=0; }
+    if(down&2) { play.paused=1; play.step=1; }
+    for(int i=2;i<6;i++) if(down&(1u<<i)) play.speed=100<<(i-2);
+    if(down&64) play.fogOff=!play.fogOff;
+}
+
+static int hookGate(void) {
+    if(!play.active) return ((Fn0)FN_TICK_GATE)();
+    playKeys();
+    DWORD now=GetTickCount();
+    if(!play.tickMs||play.tickMs>1000) play.tickMs=60;
+    if(play.paused) {
+        play.gateClock=now;
+        if(play.step&&!play.finished) { play.step=0; *(DWORD*)GATE_LAST=*(DWORD*)GAME_CLOCK; return 1; }
+        return 0;
+    }
+    DWORD iv=play.tickMs*100/(DWORD)play.speed; if(!iv)iv=1;
+    if(now-play.gateClock<iv) return 0;
+    play.gateClock+=iv;
+    if(now-play.gateClock>iv*4) play.gateClock=now;  /* do not race to catch up after a stall */
+    *(DWORD*)GATE_LAST=*(DWORD*)GAME_CLOCK;
+    return 1;
+}
+
+static void clockText(WCHAR *out,DWORD ticks) {
+    DWORD s=(DWORD)((unsigned long long)ticks*play.tickMs/1000);
+    if(s>=3600) swprintf(out,16,L"%lu:%02lu:%02lu",s/3600,s/60%60,s%60);
+    else swprintf(out,16,L"%02lu:%02lu",s/60,s%60);
+}
+
+static void shadowText(HDC dc,int x,int y,const WCHAR *t,COLORREF c) {
+    int n=(int)wcslen(t);
+    SetTextColor(dc,RGB(0,0,0));
+    TextOutW(dc,x+1,y+1,t,n); TextOutW(dc,x-1,y+1,t,n); TextOutW(dc,x+1,y-1,t,n); TextOutW(dc,x-1,y-1,t,n);
+    SetTextColor(dc,c); TextOutW(dc,x,y,t,n);
+}
+
+typedef HRESULT (WINAPI *SurfGetDC)(void*,HDC*);
+typedef HRESULT (WINAPI *SurfReleaseDC)(void*,HDC);
+
+static void drawOverlay(void) {
+    void *surf=*(void**)BACK_SURFACE;
+    if(!surf)return;
+    void **vt=*(void***)surf;
+    HDC dc=NULL;
+    if(((SurfGetDC)vt[0x44/4])(surf,&dc)!=0||!dc)return;
+    if(!play.font) {
+        play.font=CreateFontW(-15,0,0,0,FW_BOLD,0,0,0,HANGEUL_CHARSET,0,0,NONANTIALIASED_QUALITY,0,L"굴림");   /* 굴림 */
+        play.small=CreateFontW(-12,0,0,0,FW_NORMAL,0,0,0,HANGEUL_CHARSET,0,0,NONANTIALIASED_QUALITY,0,L"굴림");
+    }
+    int width=GetDeviceCaps(dc,HORZRES);
+    RECT clip; if(GetClipBox(dc,&clip)!=ERROR&&clip.right>0)width=clip.right;
+    SetBkMode(dc,TRANSPARENT);
+    HGDIOBJ old=SelectObject(dc,play.font);
+    DWORD tick=*(DWORD*)TICK;
+    WCHAR now[16],end[16],line[160]; clockText(now,tick); clockText(end,play.lastCmdTick);
+    const WCHAR *state=play.paused?L"Ⅱ 일시정지":L"▶";   /* Ⅱ 일시정지 / ▶ */
+    WCHAR speed[16]; if(play.speed%100) swprintf(speed,16,L"%d.%d배",play.speed/100,play.speed%100/10); else swprintf(speed,16,L"%d배",play.speed/100);
+    swprintf(line,160,L"리플레이  %ls  %ls   %ls / %ls",state,speed,now,end);  /* 리플레이 */
+    SIZE sz; GetTextExtentPoint32W(dc,line,(int)wcslen(line),&sz);
+    int x=(width-sz.cx)/2; if(x<4)x=4;
+    shadowText(dc,x,6,line,play.paused?RGB(255,220,120):RGB(240,240,240));
+    SelectObject(dc,play.small);
+    const WCHAR *help=play.fogOff?L"Space 일시정지 · . 한 틱 · 1/2/3/4 배속(1·2·4·8배) · V 전체 시야 켜짐":L"Space 일시정지 · . 한 틱 · 1/2/3/4 배속(1·2·4·8배) · V 전체 시야 꺼짐";
+    GetTextExtentPoint32W(dc,help,(int)wcslen(help),&sz);
+    shadowText(dc,(width-sz.cx)/2,26,help,RGB(200,200,200));
+    if(play.notice) {
+        SelectObject(dc,play.font);
+        const WCHAR *msg=play.notice==1
+            ?L"리플레이가 끝났습니다. 게임 메뉴에서 나가세요."   /* 리플레이가 끝났습니다. 게임 메뉴에서 나가세요. */
+            :L"기록과 게임 상태가 달라져 재생을 멈췄습니다 (Space: 계속)";  /* 기록과 게임 상태가 달라져 재생을 멈췄습니다 (Space: 계속) */
+        GetTextExtentPoint32W(dc,msg,(int)wcslen(msg),&sz);
+        shadowText(dc,(width-sz.cx)/2,48,msg,play.notice==1?RGB(140,230,140):RGB(255,120,100));
+    }
+    SelectObject(dc,old);
+    ((SurfReleaseDC)vt[0x68/4])(surf,dc);
+}
+
+static int hookPresent(void) {
+    if(play.active) drawOverlay();
+    return ((Fn0)FN_PRESENT)();
+}
+
 
 static int hookTitleMenu(void) {
     if(!play.pending)pollRequest();
@@ -473,6 +851,9 @@ static int hookLoadDialog(void) {
         if(!play.bootOnly&&((FnSlot)FN_LOAD)(SLOT_PLAY)) {
             play.active=1; play.finished=0; play.cur=play.hcur=0; play.lastTick=0xFFFFFFFFu;
             play.checks=play.bad=play.firstBad=play.streak=play.diverged=0; memset(play.chunkBad,0,sizeof play.chunkBad);
+            play.paused=play.step=play.notice=0; play.speed=100; play.keys=0; play.fogOff=1;
+            { char v[16]=""; GetEnvironmentVariableA("ESL_REPLAY_SPEED",v,sizeof v); int sp=atoi(v); if(sp>=25&&sp<=1600)play.speed=sp; }
+            play.tickMs=((FnThisRet)FN_TICK_MS)((void*)TICK_MS_OBJ); play.gateClock=GetTickCount();
 
             logLine("replay: playback started at tick %lu",*(DWORD*)TICK);
             return 3;
@@ -489,6 +870,7 @@ static int hookSavePath(int slot,char *buf) {
 }
 
 static int hookMenuLoad(int slot) {
+    revealOff();
     int r=((FnSlot)FN_LOAD)(slot);
     if(r) { recordFinish("game loaded"); playStop("ended by a load"); }
     return r;
@@ -496,12 +878,14 @@ static int hookMenuLoad(int slot) {
 
 void replayOnTitle(void) {
     if(!installed)return;
+    fogGrid=NULL;  /* the battle is gone; nothing to put back */
     recordFinish("back to menu");
     if(play.active)playStop("ended at the main menu");
 }
 
 void replayShutdown(void) {
     if(!installed)return;
+    revealOff();
     recordFinish("game closed");
     playStop("ended by exit");
 }
@@ -526,6 +910,9 @@ void replayInstall(void) {
         {SITE_PATH_SAVE, FN_SAVE_PATH,   (void*)hookSavePath},
         {SITE_PATH_LOAD, FN_SAVE_PATH,   (void*)hookSavePath},
         {SITE_MENU_LOAD, FN_LOAD,        (void*)hookMenuLoad},
+        {SITE_TICK_GATE, FN_TICK_GATE,   (void*)hookGate},
+        {SITE_PRESENT,   FN_PRESENT,     (void*)hookPresent},
+        {SITE_MINIMAP,   FN_MINIMAP,     (void*)hookMinimap},
     };
     for(unsigned i=0;i<sizeof s/sizeof *s;i++) {
         DWORD t;
@@ -537,11 +924,13 @@ void replayInstall(void) {
     if(!ansiPath(dir,name,rec.pathA)) { logLine("replay: data path too long; replay disabled"); return; }
     swprintf(rec.pathW,MAX_PATH,L"%ls\\rec-%lu.dat",dir,GetCurrentProcessId());
     if(!detourExec()) { logLine("replay: unexpected code at %08lX; replay disabled",DETOUR_EXEC); return; }
+    if(!patchClockReads()) logLine("replay: alert clock not patched (unexpected code); alerts may cause false desync reports");
     for(unsigned i=0;i<sizeof s/sizeof *s;i++)
         if(!patchCall(s[i].site,s[i].hook)) { logLine("replay: patch failed at %08lX",s[i].site); return; }
     sprintf(name,"Local\\ESL.Launcher.PlayReplay.%lu",GetCurrentProcessId());
     play.requestEvent=CreateEventA(NULL,FALSE,FALSE,name);
     installed=1;
+    recoverJournals();
 
     char flag[8]="";
     GetEnvironmentVariableA("ESL_REPLAY_RECORD",flag,sizeof flag);

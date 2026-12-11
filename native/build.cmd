@@ -10,4 +10,4 @@ if "%CC%"=="" (
   set "CC=i686-w64-mingw32-gcc"
   where i686-w64-mingw32-gcc >nul 2>nul || set "CC=%USERPROFILE%\.cache\bg-toolchain\mingw32\bin\i686-w64-mingw32-gcc.exe"
 )
-"%CC%" -O2 -s -shared -static-libgcc -Wall -o "%OUT%\esl_menu.dll" "%~dp0esl_menu.c" "%~dp0esl_replay.c" -Wl,--kill-at
+"%CC%" -O2 -s -shared -static-libgcc -Wall -o "%OUT%\esl_menu.dll" "%~dp0esl_menu.c" "%~dp0esl_replay.c" -lgdi32 -Wl,--kill-at

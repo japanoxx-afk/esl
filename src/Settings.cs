@@ -9,6 +9,7 @@ namespace Esl {
         public bool AutoUpdate=true;
         public bool RecordReplays=true;
         public bool SkipIntro=true;
+        public int ReplaySpeed=100;   // 리플레이 시작 배속(%)
 
         static string FilePath { get { return Path.Combine(AppInfo.DataDirectory,"settings.json"); } }
 

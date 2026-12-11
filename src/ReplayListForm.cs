@@ -44,6 +44,8 @@ namespace Esl {
 
         static readonly Color Back=Color.FromArgb(28,24,18),Panel=Color.FromArgb(40,34,26),Gold=Color.FromArgb(214,180,110),Text1=Color.FromArgb(230,220,195);
 
+        public void SelectFile(string path) { select=path; }
+
         public ReplayListForm(Func<string> gameFolder,string select) {
             this.gameFolder=gameFolder; this.select=select;
             Text="리플레이 목록"; ClientSize=new Size(720,440); MinimumSize=new Size(560,320);
