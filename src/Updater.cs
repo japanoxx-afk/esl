@@ -43,8 +43,15 @@ namespace Esl {
         }
 
         // 시작 시 한 번 오래된 교체 파일을 정리합니다.
+        // 업데이트 직후에는 이전 프로세스가 아직 끝나지 않았을 수 있어 잠시 재시도합니다.
         public static void CleanupOld() {
-            try { string old=Application.ExecutablePath+".old"; if(File.Exists(old))File.Delete(old); } catch {}
+            string old=Application.ExecutablePath+".old";
+            if(!File.Exists(old))return;
+            new System.Threading.Thread(()=>{
+                for(int i=0;i<40;i++) {
+                    try { if(File.Exists(old))File.Delete(old); return; } catch { System.Threading.Thread.Sleep(500); }
+                }
+            }){IsBackground=true}.Start();
         }
 
         public static async Task CheckAsync(Form owner,bool interactive,Action<string> status) {
