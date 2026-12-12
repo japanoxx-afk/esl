@@ -114,6 +114,15 @@ namespace Esl {
             ShowMain();
             if(replay!=null)ShowReplays(replay);
             if(settings.AutoUpdate)ui.BeginInvoke((Action)(()=>CheckUpdate(false)));
+            ArenaUpload.StatusChanged+=s=>{ try { ui.BeginInvoke((Action)(()=>Status(s))); } catch {} };
+            main.ArenaUploadChanged+=ApplyArenaUpload;
+            ApplyArenaUpload();
+        }
+
+        // 전적 사이트 자동 업로드: 설정이 켜져 있으면 런처가 떠 있는 동안 30초마다 리플레이 폴더를 살핍니다.
+        void ApplyArenaUpload() {
+            if(settings.ArenaUpload) { if(!ArenaUpload.Running)ArenaUpload.Start(()=>ReplayLibrary.UserFolder,null); }
+            else ArenaUpload.Stop();
         }
 
         void UseGameIcon() {
@@ -211,6 +220,7 @@ namespace Esl {
         protected override void ExitThreadCore() {
             exiting=true;
             tray.Visible=false; tray.Dispose();
+            ArenaUpload.Stop();
             if(session!=null)session.Dispose();
             base.ExitThreadCore();
         }

@@ -3,3 +3,5 @@ dist/
 *.old
 *.partial
 native/test/out/
+obj/
+arena-token.txt
