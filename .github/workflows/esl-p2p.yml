@@ -1,0 +1,44 @@
+name: esl-p2p (DirectPlay 시험)
+
+# ESL 경기 중계(native/esl_p2p.c + server/esl_relay.py)를 실제 DirectPlay 로 시험한다: 방장 1 + 참가자 2 가 중계 서버를 거쳐
+# 방 찾기·들어가기·보장(TCP)·비보장(UDP) 글을 주고받는다. DirectPlay 기능을 켜는 데 몇 분 걸려 관련 파일이 바뀔 때만 돈다.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "native/esl_p2p.c"
+      - "native/test/**"
+      - "server/**"
+      - ".github/workflows/esl-p2p.yml"
+  pull_request:
+    paths:
+      - "native/esl_p2p.c"
+      - "native/test/**"
+      - "server/**"
+      - ".github/workflows/esl-p2p.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  directplay:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip ziglang
+      - name: DirectPlay 켜기
+        shell: pwsh
+        run: |
+          dism /online /enable-feature /featurename:LegacyComponents /all /norestart
+          dism /online /enable-feature /featurename:DirectPlay /all /norestart
+          exit 0
+      - name: 시험
+        shell: pwsh
+        run: python native/test/run.py
+      - name: 시험 — 서버가 늦게 뜰 때 방장이 다시 붙는지
+        shell: pwsh
+        run: python native/test/run.py late

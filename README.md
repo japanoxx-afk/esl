@@ -27,6 +27,24 @@
 - 각 호출 위치의 원래 바이트를 확인하고 하나라도 다르면 아무것도 바꾸지 않습니다(`%LOCALAPPDATA%\ESL\menu-hook.log`).
 - 클릭은 이벤트 `Local\ESL.Launcher.OpenReplays.<게임 pid>`로 런처에 전달됩니다.
 
+## 인터넷 대전 (HQNET → NAS 서버)
+
+런처로 실행한 게임의 HQNET 버튼은 **NAS 서버 `akansas.synology.me`** 에 붙습니다(`native/esl_net.c`). 메인 메뉴 뒤 주입되는 DLL이 실행 중인 메모리만 바꾸며, 게임 파일은 그대로입니다. 게임 실행 파일을 직접 실행하면 원래 서버(충무공넷) 그대로입니다.
+
+| 주소 | 원래 | 바꾼 값 |
+|---|---|---|
+| `4F0BB4` 로비 이름(20칸) | `hqnet.cqcq.kr` | `akansas.synology.me` |
+| `4F0BC8`·`4F0C84` 예비 IP | `168.110.111.49` | 서버 이름을 푼 IP |
+| `453B49` 채팅 이름 push | `4F0C94` | `4F0BB4` (채팅 이름 칸은 16칸이라 로비 이름 칸을 같이 씀) |
+| `4521D6`·`4533A9` 포트 push | 6112 | **6118** (NAS 의 6112 는 태조왕건 서버) |
+| `4396DE`·`43B218`·`46A454` DirectPlay | IPX (06·06·78) | **TCP/IP** (05·05·88) |
+
+**경기 중계 (홀펀칭 없이 공유기 포트를 열지 않고 대전)**: 천년의신화 통합런처와 같은 방식입니다. DirectPlay는 참가자끼리 서로 TCP·UDP로 접속하므로 원래는 방장·참가자 모두 포트를 열어야 했습니다. `native/esl_p2p.c`(통합런처 `mmp2p.c`와 같은 코드)가 DirectPlay(dpwsockx)의 소켓 호출을 받아 모든 연결을 서버의 중계(TCP·UDP **6120**, `server/esl_relay.py`)로 돌립니다. 서로를 가상 IP(10.207.x.y)로 알게 되고, 게임은 밖으로 나가는 연결만 씁니다. 서버에 못 붙으면 원래 DirectPlay 그대로 직접 연결합니다. 기록: 게임 폴더의 `mmp2p.log`, `%LOCALAPPDATA%\ESL\menu-hook.log`.
+
+게임 폴더에 `esl_net.ini`를 두면 바꿀 수 있습니다: `[net]` `enabled=0`(원래 서버·IPX 그대로), `server=`, `port=6118`, `relay=0`(주소만 바꾸고 IPX 그대로), `relay_port=6120`, `log=1`.
+
+시험: `python native/test/run.py` (Windows, DirectPlay 기능 필요) — 방장 1 + 참가자 2가 실제 DirectPlay로 중계를 거쳐 방 찾기·들어가기·TCP·UDP 글을 주고받습니다. GitHub Actions `esl-p2p.yml`이 같은 시험을 돌립니다.
+
 ## 리플레이
 
 - **녹화**: 런처로 실행한 게임에서 전투를 하면 자동으로 녹화됩니다(싱글·멀티). 메인 메뉴로 나가거나, 전투 중 불러오기를 하거나, 게임을 끄면 `%LOCALAPPDATA%\ESL\Replays\날짜-시각.eslreplay`로 저장됩니다. 런처 창의 "전투 자동 녹화"로 끌 수 있습니다(다음 실행부터 적용).
