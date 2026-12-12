@@ -180,7 +180,7 @@ namespace Esl {
             s.OpenReplaysRequested+=()=>ui.BeginInvoke((Action)(()=>ShowReplays(null)));
             s.Exited+=()=>{ try { ui.BeginInvoke((Action)OnGameExited); } catch {} };
             Environment.SetEnvironmentVariable("ESL_REPLAY_SPEED",settings.ReplaySpeed.ToString());
-            try { s.Start(gameFolder,settings.RecordReplays,playReplay,settings.SkipIntro,settings.WideScreen); session=s; }
+            try { s.Start(gameFolder,settings.RecordReplays,playReplay,settings); session=s; }
             catch(Exception ex) {
                 Log.Write("게임 실행/메뉴 확장 실패: "+ex);
                 MessageBox.Show("게임 실행 중 문제가 생겼습니다.\n"+ex.Message+"\n\n게임이 실행되었다면 리플레이 버튼 없이 계속 진행됩니다.","ESL 런처",MessageBoxButtons.OK,MessageBoxIcon.Warning);

@@ -88,7 +88,7 @@
 #define TAG_HASHES 3u
 #define TAG_INFO   4u
 #define TAG_END    0xFFFFFFFFu
-#define HASH_VERSION 6      /* bump when hashRanges/hashSkip change: older files only warn on a mismatch */
+#define HASH_VERSION 7      /* bump when hashRanges/hashSkip change: older files only warn on a mismatch */
 
 /* journal records (tmp\\session-<pid>.dat), used to rebuild a recording after a crash */
 #define JR_CMDS    2u
@@ -244,12 +244,20 @@ static const struct { DWORD lo,hi; } hashSkip[]={
     {0x00B42D7Cu,0x00B42D84u},  /* camera tile */
     {0x00B43724u,0x00B43726u},  /* camera moved flags */
 };
+/* On-screen message lines: count, countdown (one step per drawn frame, 0x4A9BB8), texts, colours. Any
+ * local notice, also one added by a game plugin, changes them and the text stays behind. Hashed as zero,
+ * which is what they hold when no message was shown, so the hashes of older files stay comparable. */
+#define MSG_LO 0x008929DAu
+#define MSG_HI 0x00892EB0u
+/* Click marker of a move order (object 0x8929B4): shown flag and animation frame, one step per drawn
+ * frame (0x438840); the last frame number stays behind. Only the player who clicked has it. */
+#define CLICK_MARK 0x008929C0u
 static int skipped(DWORD a) {
     for(unsigned i=0;i<sizeof hashSkip/sizeof *hashSkip;i++)if(a>=hashSkip[i].lo&&a<hashSkip[i].hi)return 1;
     return 0;
 }
 
-static void hashState(DWORD *out) {
+static void hashState(DWORD *out,int asVersion6) {
     int k=0;
     for(unsigned r=0;r<sizeof hashRanges/sizeof *hashRanges;r++) {
         DWORD step=hashRanges[r].len/hashRanges[r].chunks;
@@ -262,7 +270,10 @@ static void hashState(DWORD *out) {
                     for(int i=0;i<4;i++)if(!skipped(a+i))h=(h^*(const BYTE*)(a+i))*16777619u;
                     continue;
                 }
-                h=(h^*(const DWORD*)a)*16777619u;
+                DWORD v=*(const DWORD*)a;
+                if(!asVersion6&&a==CLICK_MARK)v=0;
+                else if(!asVersion6&&a+3>=MSG_LO&&a<MSG_HI)v=a>=MSG_LO?0:v&(0xFFFFFFFFu>>(8*(a+4-MSG_LO)));
+                h=(h^v)*16777619u;
             }
             for(;a<e;a++)if(!skipped(a))h=(h^*(const BYTE*)a)*16777619u;
             out[k]=h;
@@ -651,11 +662,12 @@ static void playTick(DWORD tick) {
     if(dumpTick&&tick==dumpTick)dumpState("play",tick);
     while(play.hcur<play.nhashes&&play.hashes[play.hcur].tick<tick)play.hcur++;
     if(play.hcur<play.nhashes&&play.hashes[play.hcur].tick==tick) {
-        DWORD h[HASH_CHUNKS]; hashState(h);
+        DWORD h[HASH_CHUNKS],old[HASH_CHUNKS]; hashState(h,0);
         const HashRec *r=&play.hashes[play.hcur];
+        if(play.hashVersion==6)hashState(old,1);   /* recorded with the message lines and click marker */
         char diff[HASH_CHUNKS*3+1]; int nd=0,len=0;
         for(int i=0;i<HASH_CHUNKS&&i<(int)r->count;i++)
-            if(h[i]!=r->h[i]) { nd++; len+=sprintf(diff+len,"%d,",i); play.chunkBad[i]++; }
+            if(h[i]!=r->h[i]&&(play.hashVersion!=6||old[i]!=r->h[i])) { nd++; len+=sprintf(diff+len,"%d,",i); play.chunkBad[i]++; }
         play.checks++;
         /* A few UI values differ for a moment (selection, camera); a real desync stays different. */
         if(nd) {
@@ -665,8 +677,9 @@ static void playTick(DWORD tick) {
                 play.diverged=tick;
                 logLine("replay: DESYNC - state differs for %d checks in a row since tick %lu (chunks %s)",DESYNC_CHECKS,tick-(DESYNC_CHECKS-1)*HASH_EVERY,diff);
                 /* A real desync means what follows is no longer the recorded game: stop and say so.
-                 * Files from an older hash layout only log it (their hashes cover different memory). */
-                if(play.hashVersion==HASH_VERSION) { play.paused=1; play.notice=2; }
+                 * Files from an older hash layout only log it (their hashes cover different memory);
+                 * version 6 differs only in chunk 0, which holds the message lines and the click marker. */
+                if(play.hashVersion==HASH_VERSION||(play.hashVersion==6&&strcmp(diff,"0,"))) { play.paused=1; play.notice=2; }
             }
         } else play.streak=0;
     }
@@ -691,7 +704,7 @@ static int hookConsumer(void) {
             if(dumpTick&&tick==dumpTick)dumpState("rec",tick);
             if(testStopTick&&tick>=testStopTick) { recordFinish("test stop"); rec.enabled=0; return ((Fn0)FN_CONSUMER)(); }
             if(tick!=rec.lastHashTick&&(tick-rec.s.startTick)%HASH_EVERY==0) {
-                HashRec r; r.tick=tick; r.count=HASH_CHUNKS; hashState(r.h);
+                HashRec r; r.tick=tick; r.count=HASH_CHUNKS; hashState(r.h,0);
                 bufAdd(&rec.s.hashes,&r,sizeof r); rec.lastHashTick=tick;
             }
             if(GetTickCount()-rec.lastFlush>=JOURNAL_FLUSH_MS)journalFlush();

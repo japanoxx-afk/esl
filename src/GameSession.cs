@@ -31,7 +31,8 @@ namespace Esl {
 
         // record: 전투를 자동으로 녹화합니다. playReplay: 시작하자마자 이 리플레이를 재생합니다.
         // skipIntro: 시작 영상(HQ팀 로고)을 건너뛰고 바로 메인 메뉴로 갑니다.
-        public void Start(string gameFolder,bool record,string playReplay,bool skipIntro,bool wide) {
+        public void Start(string gameFolder,bool record,string playReplay,Settings settings) {
+            bool skipIntro=settings.SkipIntro,wide=settings.WideScreen;
             string dll=ExtractHookDll();
             string exe=Path.Combine(gameFolder,AppInfo.GameExe);
             // 아래 값은 주입된 DLL(native/esl_replay.c)이 읽습니다. 게임은 런처의 환경 변수를 물려받습니다.
@@ -43,7 +44,8 @@ namespace Esl {
             Environment.SetEnvironmentVariable("ESL_GAME_SHA256",sha);
             Environment.SetEnvironmentVariable("ESL_REPLAY_PLAY",playReplay);
             Directory.CreateDirectory(ReplayLibrary.UserFolder);
-            if(wide)WideScreen.PrepareDxWnd(gameFolder);
+            if(wide||settings.Windowed)WideScreen.PrepareDxWnd(gameFolder);
+            WindowMode.Apply(gameFolder,settings);
             Process=Launch(exe,gameFolder,skipIntro,wide);
             Process.EnableRaisingEvents=true;
             Process.Exited+=delegate { stop.Set(); var e=Exited; if(e!=null)e(); };

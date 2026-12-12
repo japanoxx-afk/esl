@@ -17,19 +17,20 @@ namespace Esl {
     // 런처 창: 옵션을 고르고 '게임 시작'을 누르면 게임이 실행됩니다. 옵션은 바꾸는 즉시 저장됩니다.
     public sealed class LauncherForm : Form {
         static readonly Color Back=Color.FromArgb(28,24,18),Gold=Color.FromArgb(214,180,110),Text1=Color.FromArgb(230,220,195),Dim=Color.FromArgb(190,180,150);
-        static readonly int[] Speeds={100,200,400,800};
-        readonly RadioButton normal=new RadioButton(),wide=new RadioButton();
-        readonly CheckBox intro=new CheckBox(),record=new CheckBox(),autoUpdate=new CheckBox();
-        readonly ComboBox speed=new ComboBox();
+        static readonly int[] Speeds={100,200,400,800},Scales={100,150,200,250,300};
+        readonly RadioButton normal=new RadioButton(),wide=new RadioButton(),full=new RadioButton(),windowed=new RadioButton();
+        readonly CheckBox intro=new CheckBox(),lockMouse=new CheckBox(),record=new CheckBox(),autoUpdate=new CheckBox();
+        readonly ComboBox speed=new ComboBox(),scale=new ComboBox();
         readonly TextBox folder=new TextBox();
         readonly Label status=new Label();
         readonly Button start=new DarkButton(),replays=new DarkButton(),change=new DarkButton(),update=new DarkButton();
-        bool gameRunning,busy;
+        readonly Panel modes=new Panel();
+        bool gameRunning,busy,filling;
 
         public event Action StartRequested,ReplaysRequested,FolderRequested,UpdateRequested;
 
         public LauncherForm(Settings settings) {
-            Text="ESL 런처 "+AppInfo.Version; ClientSize=new Size(480,452);
+            Text="ESL 런처 "+AppInfo.Version; ClientSize=new Size(480,566);
             FormBorderStyle=FormBorderStyle.FixedSingle; MaximizeBox=false; StartPosition=FormStartPosition.CenterScreen;
             BackColor=Back; ForeColor=Text1; Font=new Font("맑은 고딕",9f);
 
@@ -39,31 +40,46 @@ namespace Esl {
             Option(normal,"기본  800×600 (4:3)",86,settings.WideScreen==false);
             Option(wide,"와이드  1024×600 (16:9에 가까움)",112,settings.WideScreen);
 
-            Title("게임",148);
-            Option(intro,"인트로 영상 건너뛰기",174,settings.SkipIntro);
-            Option(record,"전투 자동 녹화",200,settings.RecordReplays);
-            Controls.Add(new Label{Text="리플레이 시작 배속",Bounds=new Rectangle(30,231,130,20)});
-            speed.DropDownStyle=ComboBoxStyle.DropDownList; speed.Bounds=new Rectangle(164,228,80,24);
+            // 라디오 버튼은 같은 부모 안에서 하나만 선택되므로 화면 방식은 따로 묶습니다.
+            Title("화면 방식",148);
+            modes.Bounds=new Rectangle(0,172,480,54); Controls.Add(modes);
+            Option(full,"전체 화면",2,!settings.Windowed,modes);
+            Option(windowed,"창모드",28,settings.Windowed,modes); windowed.Width=76;
+            scale.DropDownStyle=ComboBoxStyle.DropDownList; scale.Bounds=new Rectangle(112,27,150,24); modes.Controls.Add(scale);
+            FillScales(settings.WideScreen); scale.SelectedIndex=Math.Max(0,Array.IndexOf(Scales,settings.WindowScale));
+            Option(lockMouse,"마우스를 창 안에 가두기 (Alt+Tab으로 빠져나감)",226,settings.LockMouse);
+
+            Title("게임",262);
+            Option(intro,"인트로 영상 건너뛰기",288,settings.SkipIntro);
+            Option(record,"전투 자동 녹화",314,settings.RecordReplays);
+            Controls.Add(new Label{Text="리플레이 시작 배속",Bounds=new Rectangle(30,345,130,20)});
+            speed.DropDownStyle=ComboBoxStyle.DropDownList; speed.Bounds=new Rectangle(164,342,80,24);
             foreach(int v in Speeds)speed.Items.Add((v/100)+"배");
             speed.SelectedIndex=Math.Max(0,Array.IndexOf(Speeds,settings.ReplaySpeed)); Controls.Add(speed);
 
-            Title("게임 폴더",268);
-            folder.Bounds=new Rectangle(30,295,344,23); folder.ReadOnly=true; folder.BackColor=Color.FromArgb(40,34,26); folder.ForeColor=Text1; folder.BorderStyle=BorderStyle.FixedSingle; folder.TabStop=false; Controls.Add(folder);
-            Style(change,"변경",new Rectangle(382,293,80,27));
+            Title("게임 폴더",382);
+            folder.Bounds=new Rectangle(30,409,344,23); folder.ReadOnly=true; folder.BackColor=Color.FromArgb(40,34,26); folder.ForeColor=Text1; folder.BorderStyle=BorderStyle.FixedSingle; folder.TabStop=false; Controls.Add(folder);
+            Style(change,"변경",new Rectangle(382,407,80,27));
 
-            Option(autoUpdate,"런처를 켤 때 업데이트 확인",332,settings.AutoUpdate); autoUpdate.Width=230;
-            Style(update,"지금 업데이트 확인",new Rectangle(322,330,140,27));
+            Option(autoUpdate,"런처를 켤 때 업데이트 확인",446,settings.AutoUpdate); autoUpdate.Width=230;
+            Style(update,"지금 업데이트 확인",new Rectangle(322,444,140,27));
 
-            status.Bounds=new Rectangle(18,368,444,20); status.ForeColor=Dim; status.AutoEllipsis=true; Controls.Add(status);
-            Style(replays,"리플레이 목록",new Rectangle(18,396,130,40));
-            Style(start,"게임 시작",new Rectangle(282,396,180,40)); start.Font=new Font("맑은 고딕",12f,FontStyle.Bold);
+            status.Bounds=new Rectangle(18,482,444,20); status.ForeColor=Dim; status.AutoEllipsis=true; Controls.Add(status);
+            Style(replays,"리플레이 목록",new Rectangle(18,510,130,40));
+            Style(start,"게임 시작",new Rectangle(282,510,180,40)); start.Font=new Font("맑은 고딕",12f,FontStyle.Bold);
             AcceptButton=start;
 
             EventHandler save=delegate {
+                if(filling)return;
+                settings.Windowed=windowed.Checked; settings.WindowScale=Scales[scale.SelectedIndex]; settings.LockMouse=lockMouse.Checked;
+                scale.Enabled=lockMouse.Enabled=windowed.Checked;
                 settings.WideScreen=wide.Checked; settings.SkipIntro=intro.Checked; settings.RecordReplays=record.Checked;
                 settings.AutoUpdate=autoUpdate.Checked; settings.ReplaySpeed=Speeds[speed.SelectedIndex]; settings.Save();
                 if(gameRunning)SetStatus("바꾼 설정은 게임을 껐다가 다시 켜면 적용됩니다.");
             };
+            scale.Enabled=lockMouse.Enabled=settings.Windowed;
+            wide.CheckedChanged+=delegate { filling=true; int i=scale.SelectedIndex; FillScales(wide.Checked); scale.SelectedIndex=i; filling=false; };
+            windowed.CheckedChanged+=save; scale.SelectedIndexChanged+=save; lockMouse.CheckedChanged+=save;
             wide.CheckedChanged+=save; intro.CheckedChanged+=save; record.CheckedChanged+=save; autoUpdate.CheckedChanged+=save; speed.SelectedIndexChanged+=save;
             start.Click+=delegate { if(StartRequested!=null)StartRequested(); };
             replays.Click+=delegate { if(ReplaysRequested!=null)ReplaysRequested(); };
@@ -83,8 +99,13 @@ namespace Esl {
         void Title(string text,int y) {
             Controls.Add(new Label{Text=text,Bounds=new Rectangle(18,y,300,22),ForeColor=Gold,Font=new Font("맑은 고딕",10f,FontStyle.Bold)});
         }
-        void Option(ButtonBase b,string text,int y,bool on) {
-            b.Text=text; b.Bounds=new Rectangle(30,y,420,24); Controls.Add(b);
+        void FillScales(bool wideScreen) {
+            int w=wideScreen?WideScreen.Width:800,h=600;
+            scale.Items.Clear();
+            foreach(int v in Scales)scale.Items.Add((v/100.0).ToString("0.#")+"배 ("+w*v/100+"×"+h*v/100+")");
+        }
+        void Option(ButtonBase b,string text,int y,bool on,Control parent=null) {
+            b.Text=text; b.Bounds=new Rectangle(30,y,420,24); (parent??this).Controls.Add(b);
             var r=b as RadioButton; if(r!=null)r.Checked=on; else ((CheckBox)b).Checked=on;
         }
         void Style(Button b,string text,Rectangle r) {

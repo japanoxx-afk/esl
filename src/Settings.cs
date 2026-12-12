@@ -11,6 +11,9 @@ namespace Esl {
         public bool SkipIntro=true;
         public int ReplaySpeed=100;   // 리플레이 시작 배속(%)
         public bool WideScreen=false; // 1024×600 와이드 화면
+        public bool Windowed=false;   // 창모드
+        public int WindowScale=150;   // 창 크기(%): 게임 화면의 몇 배로 띄울지
+        public bool LockMouse=true;   // 창모드에서 마우스를 창 안에 가둠(화면 끝 스크롤이 쉬움)
 
         static string FilePath { get { return Path.Combine(AppInfo.DataDirectory,"settings.json"); } }
 

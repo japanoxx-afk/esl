@@ -112,6 +112,16 @@ int patchCall(DWORD site,void *hook) {
     return 1;
 }
 
+/* The "임진록2+ 조선의 반격" mark over the lower right of the battle view (0x41C246). */
+#define SITE_LOGO 0x0041C27Bu
+#define FN_LOGO   0x0041A550u
+static void hookLogo(int x,int y,int a,int b) { (void)x; (void)y; (void)a; (void)b; }
+static void logoRemove(void) {
+    DWORD t;
+    if(!callTarget(SITE_LOGO,&t)||t!=FN_LOGO) { logLine("logo: unexpected code; left as it is"); return; }
+    if(patchCall(SITE_LOGO,(void*)hookLogo))logLine("logo: removed from the battle view");
+}
+
 static void install(void) {
     struct { DWORD site,expect; void *hook; } s[]={
         {SITE_ENABLE,FN_BTN_ENABLE,(void*)hookEnable},
@@ -132,6 +142,7 @@ static void install(void) {
     for(unsigned i=0;i<sizeof s/sizeof *s;i++)
         if(!patchCall(s[i].site,s[i].hook)) { logLine("patch failed at %08lX",s[i].site); return; }
     logLine("menu hook installed");
+    logoRemove();
     wideInstall();
     replayInstall();
 }
