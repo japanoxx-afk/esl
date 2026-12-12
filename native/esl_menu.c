@@ -144,6 +144,7 @@ static void install(void) {
     logLine("menu hook installed");
     logoRemove();
     wideInstall();
+    screenInstall();
     replayInstall();
 }
 
