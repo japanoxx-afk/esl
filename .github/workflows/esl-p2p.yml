@@ -1,0 +1,61 @@
+name: esl-p2p (DirectPlay 시험)
+
+# ESL 경기 중계(native/esl_p2p.c + server/esl_relay.py)를 실제 DirectPlay 로 시험한다: 방장 1 + 참가자 2 가 중계 서버를 거쳐
+# 방 찾기·들어가기·보장(TCP)·비보장(UDP) 글을 주고받는다. DirectPlay 기능을 켜는 데 몇 분 걸려 관련 파일이 바뀔 때만 돈다.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "native/**"
+      - "server/**"
+      - ".github/workflows/esl-p2p.yml"
+    branches-ignore: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  directplay:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip ziglang
+      - name: DirectPlay 켜기
+        shell: pwsh
+        run: |
+          dism /online /enable-feature /featurename:LegacyComponents /all /norestart
+          dism /online /enable-feature /featurename:DirectPlay /all /norestart
+          exit 0
+      - name: 시험
+        shell: pwsh
+        run: python native/test/run.py
+      - name: 시험 — 서버가 늦게 뜰 때 방장이 다시 붙는지
+        shell: pwsh
+        run: python native/test/run.py late
+
+  # PR 브랜치에서도 런처를 빌드해 받아 볼 수 있게 한다 (릴리스는 release.yml 이 main 에서만 만든다).
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: MINGW32
+          install: mingw-w64-i686-gcc
+      - name: Build
+        shell: powershell
+        run: |
+          $env:ESL_CC="${{ steps.msys2.outputs.msys2-location }}\mingw32\bin\gcc.exe"
+          $env:PATH="${{ steps.msys2.outputs.msys2-location }}\mingw32\bin;$env:PATH"
+          ./scripts/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ESLLauncher-test
+          path: |
+            dist/ESLLauncher.exe
+            dist/esl_menu.dll

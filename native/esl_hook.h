@@ -15,4 +15,5 @@ void replayShutdown(void);  /* DLL_PROCESS_DETACH */
 
 void wideInstall(void);     /* 1024x600: full-size map view, centred command panel (esl_wide.c) */
 void screenInstall(void);   /* stretched menu screens, no Windows pointer over the game (esl_screen.c) */
+void netInstall(void);      /* HQNET -> NAS server + DirectPlay relay (esl_net.c, esl_p2p.c) */
 #endif

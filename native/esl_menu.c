@@ -152,7 +152,7 @@ __declspec(dllexport) DWORD WINAPI EslMenuVersion(void) { return 2; }
 
 BOOL WINAPI DllMain(HINSTANCE inst,DWORD reason,LPVOID reserved) {
     (void)reserved;
-    if(reason==DLL_PROCESS_ATTACH) { DisableThreadLibraryCalls(inst); install(); }
+    if(reason==DLL_PROCESS_ATTACH) { DisableThreadLibraryCalls(inst); install(); netInstall(); }
     else if(reason==DLL_PROCESS_DETACH) replayShutdown();
     return TRUE;
 }
