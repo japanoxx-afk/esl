@@ -54,7 +54,7 @@ namespace Esl {
         }
 
         // 고른 배율이 모니터보다 크면 작업 표시줄과 창 테두리를 뺀 크기에 맞춰 비율대로 줄입니다.
-        static Size ClientSize(Settings s) {
+        public static Size ClientSize(Settings s) {
             int w=s.WideScreen?WideScreen.Width:800,h=600;
             var area=Screen.PrimaryScreen.WorkingArea;
             double k=Math.Max(50,Math.Min(400,s.WindowScale))/100.0;

@@ -46,6 +46,10 @@ namespace Esl {
             Directory.CreateDirectory(ReplayLibrary.UserFolder);
             if(wide||settings.Windowed)WideScreen.PrepareDxWnd(gameFolder);
             WindowMode.Apply(gameFolder,settings);
+            // 게임 중 Alt+Enter로 전체 화면에서 창으로 바꿀 때 쓸 창 크기 (native/esl_window.c)
+            var size=WindowMode.ClientSize(settings);
+            Environment.SetEnvironmentVariable("ESL_WINDOW_SIZE",size.Width+"x"+size.Height);
+            Environment.SetEnvironmentVariable("ESL_WINDOW_LOCK",settings.LockMouse?"1":"0");
             Process=Launch(exe,gameFolder,skipIntro,wide);
             Process.EnableRaisingEvents=true;
             Process.Exited+=delegate { stop.Set(); var e=Exited; if(e!=null)e(); };

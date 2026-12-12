@@ -9,7 +9,9 @@
  * 2. The game draws its own pointer and hid the Windows one once, at the start. In a window the
  *    Windows pointer can come back after Alt+Tab, and nothing took it away again (the window class
  *    has no pointer of its own). WM_SETCURSOR over the game picture is now answered with "no
- *    pointer"; title bar and frame keep theirs. */
+ *    pointer"; title bar and frame keep theirs. That message only comes when the mouse moves over
+ *    the window, so a timer also looks: pointer visible over the picture of the active game means
+ *    it is taken away, whatever brought it back. */
 #include <ddraw.h>
 #include <string.h>
 #include "esl_hook.h"
@@ -63,7 +65,21 @@ __asm__(".text\n_hookMove:\n"
     "movl %eax,%ecx\n"
     "ret\n");
 
+static HWND game;
+static VOID CALLBACK pointerCheck(HWND none,UINT m,UINT_PTR id,DWORD t) {
+    (void)none; (void)m; (void)id; (void)t;
+    static int seen;
+    CURSORINFO ci={sizeof ci};
+    if(GetForegroundWindow()!=game||!GetCursorInfo(&ci)||!(ci.flags&CURSOR_SHOWING)||!ci.hCursor)return;
+    if(WindowFromPoint(ci.ptScreenPos)!=game)return;
+    if(SendMessageA(game,WM_NCHITTEST,0,MAKELPARAM(ci.ptScreenPos.x,ci.ptScreenPos.y))!=HTCLIENT)return;
+    SetCursor(NULL);
+    if(seen++<5)logLine("screen: Windows pointer was showing over the game; hidden");
+}
+
 static LRESULT CALLBACK defProc(HWND h,UINT m,WPARAM w,LPARAM l) {
+    if(!game) { game=h; SetTimer(h,0xE51C,100,pointerCheck); }
+    if(m==WM_SYSCHAR&&w==VK_RETURN)return 0;   /* Alt+Enter (esl_window.c): no warning sound */
     if(m==WM_SETCURSOR&&(HWND)w==h&&LOWORD(l)==HTCLIENT) { SetCursor(NULL); return TRUE; }
     if(m==WM_SETFOCUS)SetCursor(NULL);   /* back by Alt+Tab, before the mouse moves */
     return (*(WNDPROC*)IMP_DEFPROC)(h,m,w,l);
