@@ -58,8 +58,8 @@ def main():
 
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework/v4.0.30319/csc.exe"
     exe = work / "UploadTest.exe"
-    src = [ROOT / "src" / n for n in ("ArenaUpload.cs", "ReplayFile.cs", "AppInfo.cs", "Settings.cs")]
-    subprocess.run([str(csc), "/nologo", "/target:exe", "/codepage:65001", "/reference:System.Web.Extensions.dll",
+    src = [ROOT / "src" / n for n in ("ArenaUpload.cs", "ReplayFile.cs", "AppInfo.cs", "Settings.cs", "GameDownload.cs")]
+    subprocess.run([str(csc), "/nologo", "/target:exe", "/codepage:65001", "/reference:System.Web.Extensions.dll", "/reference:System.IO.Compression.dll", "/reference:System.Drawing.dll",
                     "/reference:System.Windows.Forms.dll", f"/out:{exe}", str(Path(__file__).with_name("UploadTest.cs")),
                     *map(str, src)], check=True)
 

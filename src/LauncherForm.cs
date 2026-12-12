@@ -20,7 +20,7 @@ namespace Esl {
         static readonly Color Back=Color.FromArgb(28,24,18),Gold=Color.FromArgb(214,180,110),Text1=Color.FromArgb(230,220,195),Dim=Color.FromArgb(190,180,150);
         static readonly int[] Speeds={100,200,400,800},Scales={100,150,200,250,300};
         readonly RadioButton normal=new RadioButton(),wide=new RadioButton(),full=new RadioButton(),windowed=new RadioButton();
-        readonly CheckBox intro=new CheckBox(),lockMouse=new CheckBox(),record=new CheckBox(),autoUpdate=new CheckBox(),arena=new CheckBox();
+        readonly CheckBox intro=new CheckBox(),lockMouse=new CheckBox(),record=new CheckBox(),autoUpdate=new CheckBox();
         readonly ComboBox speed=new ComboBox(),scale=new ComboBox();
         readonly TextBox folder=new TextBox();
         readonly Label status=new Label();
@@ -28,7 +28,7 @@ namespace Esl {
         readonly Panel modes=new Panel();
         bool gameRunning,busy,filling;
 
-        public event Action StartRequested,ReplaysRequested,FolderRequested,UpdateRequested,ArenaUploadChanged;
+        public event Action StartRequested,ReplaysRequested,FolderRequested,UpdateRequested;
 
         public LauncherForm(Settings settings) {
             Text="ESL 런처 "+PatchNotes.CurrentLabel; ClientSize=new Size(480,566);
@@ -54,8 +54,7 @@ namespace Esl {
 
             Title("게임",262);
             Option(intro,"인트로 영상 건너뛰기",288,settings.SkipIntro);
-            Option(record,"전투 자동 녹화",314,settings.RecordReplays); record.Width=130;
-            Option(arena,"대전 리플레이를 전적 사이트에 올리기",314,settings.ArenaUpload); arena.Left=170; arena.Width=290;
+            Option(record,"전투 자동 녹화",314,settings.RecordReplays);
             Controls.Add(new Label{Text="리플레이 시작 배속",Bounds=new Rectangle(30,345,130,20)});
             speed.DropDownStyle=ComboBoxStyle.DropDownList; speed.Bounds=new Rectangle(164,342,80,24);
             foreach(int v in Speeds)speed.Items.Add((v/100)+"배");
@@ -79,14 +78,13 @@ namespace Esl {
                 settings.Windowed=windowed.Checked; settings.WindowScale=Scales[scale.SelectedIndex]; settings.LockMouse=lockMouse.Checked;
                 scale.Enabled=lockMouse.Enabled=windowed.Checked;
                 settings.WideScreen=wide.Checked; settings.SkipIntro=intro.Checked; settings.RecordReplays=record.Checked;
-                settings.AutoUpdate=autoUpdate.Checked; settings.ReplaySpeed=Speeds[speed.SelectedIndex]; settings.ArenaUpload=arena.Checked; settings.Save();
+                settings.AutoUpdate=autoUpdate.Checked; settings.ReplaySpeed=Speeds[speed.SelectedIndex]; settings.Save();
                 if(gameRunning)SetStatus("바꾼 설정은 게임을 껐다가 다시 켜면 적용됩니다.");
             };
             scale.Enabled=lockMouse.Enabled=settings.Windowed;
             wide.CheckedChanged+=delegate { filling=true; int i=scale.SelectedIndex; FillScales(wide.Checked); scale.SelectedIndex=i; filling=false; };
             windowed.CheckedChanged+=save; scale.SelectedIndexChanged+=save; lockMouse.CheckedChanged+=save;
-            wide.CheckedChanged+=save; intro.CheckedChanged+=save; record.CheckedChanged+=save; autoUpdate.CheckedChanged+=save; speed.SelectedIndexChanged+=save; arena.CheckedChanged+=save;
-            arena.CheckedChanged+=delegate { if(ArenaUploadChanged!=null)ArenaUploadChanged(); };
+            wide.CheckedChanged+=save; intro.CheckedChanged+=save; record.CheckedChanged+=save; autoUpdate.CheckedChanged+=save; speed.SelectedIndexChanged+=save;
             start.Click+=delegate { if(StartRequested!=null)StartRequested(); };
             replays.Click+=delegate { if(ReplaysRequested!=null)ReplaysRequested(); };
             change.Click+=delegate { if(FolderRequested!=null)FolderRequested(); };

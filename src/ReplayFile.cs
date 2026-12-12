@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace Esl {
@@ -126,6 +127,26 @@ namespace Esl {
             }
         }
 
+        // 0.5.12까지는 사용자 지도로 한 경기도 "네트워크 100x100"처럼 모드와 크기만 적었습니다. 이런 기록은 시작 세이브의
+        // 전투 설정에서 지도 파일 이름(word 1 = 파일 사용, 바로 뒤 CP949 "이름.map")을 읽습니다. 전적 사이트(esl.py save_map_name)와 같습니다.
+        static readonly Regex SaveMap=new Regex("\x01\x00([^\x00-\x1f]{1,59}?\\.[mM][aA][pP])\x00",RegexOptions.CultureInvariant);
+        static readonly Dictionary<string,string> mapNames=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);   // 파일마다 한 번만 읽습니다
+        static bool IsGenericMap(string map) { return String.IsNullOrEmpty(map)||map.StartsWith("네트워크 ",StringComparison.Ordinal)||map.StartsWith("혼자하기 ",StringComparison.Ordinal); }
+        static string SaveMapName(string path,FileInfo fi) {
+            string key=path+"|"+fi.Length+"|"+fi.LastWriteTimeUtc.Ticks,name;
+            if(mapNames.TryGetValue(key,out name))return name;
+            name="";
+            try {
+                byte[] s; var latin=Encoding.GetEncoding(28591);
+                if(ReplayFile.ReadSections(path).TryGetValue(ReplayFile.TagInitialState,out s)) {
+                    var m=SaveMap.Match(latin.GetString(s));
+                    if(m.Success) { name=Encoding.GetEncoding(949).GetString(latin.GetBytes(m.Groups[1].Value)); name=name.Substring(0,name.Length-4).Trim(); }
+                    if(name.IndexOfAny(new[]{'\\','/','\uFFFD'})>=0)name="";
+                }
+            } catch(Exception ex) { Log.Write("리플레이 맵 이름 읽기 실패: "+Path.GetFileName(path)+" "+ex.Message); }
+            return mapNames[key]=name;
+        }
+
         public static string UserFolder { get { return Path.Combine(AppInfo.DataDirectory,"Replays"); } }
 
         public static IEnumerable<string> Folders(string gameFolder) {
@@ -155,6 +176,10 @@ namespace Esl {
             if(info.Meta!=null&&(info.Meta.Players==null||info.Meta.Players.Count==0)) {
                 try { FillFromStartState(info.Meta,ReplayFile.ReadSections(path)); }
                 catch(Exception ex) { info.Error=ex.Message; }
+            }
+            if(info.Meta!=null&&IsGenericMap(info.Meta.Map)) {
+                string name=SaveMapName(path,fi);
+                if(name!="")info.Meta.Map=name;
             }
             return info;
         }

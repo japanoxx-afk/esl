@@ -14,6 +14,17 @@ namespace Esl {
         public event Action OpenReplaysRequested;
         public event Action Exited;
         readonly ManualResetEvent stop=new ManualResetEvent(false);
+        int ended;
+        public bool Running { get { return Process!=null&&ended==0&&!Process.HasExited; } }
+
+        // 게임이 끝났는데도 스레드가 하나도 없는 껍데기가 프로세스 목록에 남는 일이 있습니다(드라이버 등이 붙잡고 있을 때).
+        // 이런 프로세스는 HasExited가 false이고 강제 종료도 되지 않으므로, 스레드가 있을 때만 실행 중으로 봅니다.
+        public static bool Alive(int pid) {
+            try { using(var p=Process.GetProcessById(pid))return p.Threads.Count>0; }
+            catch(ArgumentException) { return false; } catch(InvalidOperationException) { return false; }
+        }
+        void End() { if(Interlocked.Exchange(ref ended,1)!=0)return; stop.Set(); var e=Exited; if(e!=null)e(); }
+        void Watch() { int pid=Process.Id; while(!stop.WaitOne(3000))if(!Alive(pid)) { Log.Write("게임 종료 확인 pid="+pid); End(); } }
 
         public static string ExtractHookDll() {
             byte[] bytes;
@@ -52,7 +63,8 @@ namespace Esl {
             Environment.SetEnvironmentVariable("ESL_WINDOW_LOCK",settings.LockMouse?"1":"0");
             Process=Launch(exe,gameFolder,skipIntro,wide);
             Process.EnableRaisingEvents=true;
-            Process.Exited+=delegate { stop.Set(); var e=Exited; if(e!=null)e(); };
+            Process.Exited+=delegate { End(); };
+            new Thread(Watch){IsBackground=true,Name="ESL game watch"}.Start();
             Log.Write("게임 실행 pid="+Process.Id);
             WaitForLoader(Process);
             WaitForTitle(Process);

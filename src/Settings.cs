@@ -14,7 +14,6 @@ namespace Esl {
         public bool Windowed=false;   // 창모드
         public int WindowScale=150;   // 창 크기(%): 게임 화면의 몇 배로 띄울지
         public bool LockMouse=true;   // 창모드에서 마우스를 창 안에 가둠(화면 끝 스크롤이 쉬움)
-        public bool ArenaUpload=true; // 인터넷 대전 리플레이를 전적 사이트(RTS ARENA)에 자동으로 올림
 
         static string FilePath { get { return Path.Combine(AppInfo.DataDirectory,"settings.json"); } }
 
@@ -56,11 +55,11 @@ namespace Esl {
             return !String.IsNullOrEmpty(folder) && File.Exists(Path.Combine(folder,AppInfo.GameExe));
         }
 
-        // 저장된 경로 → 런처 폴더 → 런처 상위 폴더 → 다운로드 폴더 순으로 찾습니다.
+        // 저장된 경로 → 런처 폴더 → 런처 상위 폴더 → 다운로드 폴더 → 런처(통합런처)가 설치하는 폴더 순으로 찾습니다.
         public static string Find(Settings settings) {
             string self=Path.GetDirectoryName(System.Windows.Forms.Application.ExecutablePath);
             string downloads=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads","[ESL]Syw2plus");
-            foreach(string c in new[]{settings.GameFolder,self,Path.GetDirectoryName(self),downloads}) {
+            foreach(string c in new[]{settings.GameFolder,self,Path.GetDirectoryName(self),downloads,GameDownload.Target}) {
                 try { if(IsGameFolder(c))return Path.GetFullPath(c); } catch {}
             }
             return null;

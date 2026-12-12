@@ -113,16 +113,9 @@ namespace Esl {
             gameFolder=GameLocator.Find(settings); main.SetFolder(gameFolder); UseGameIcon();
             ShowMain();
             if(replay!=null)ShowReplays(replay);
-            if(settings.AutoUpdate)ui.BeginInvoke((Action)(()=>CheckUpdate(false)));
+            ui.BeginInvoke((Action)FirstRun);
             ArenaUpload.StatusChanged+=s=>{ try { ui.BeginInvoke((Action)(()=>Status(s))); } catch {} };
-            main.ArenaUploadChanged+=ApplyArenaUpload;
-            ApplyArenaUpload();
-        }
-
-        // 전적 사이트 자동 업로드: 설정이 켜져 있으면 런처가 떠 있는 동안 30초마다 리플레이 폴더를 살핍니다.
-        void ApplyArenaUpload() {
-            if(settings.ArenaUpload) { if(!ArenaUpload.Running)ArenaUpload.Start(()=>ReplayLibrary.UserFolder,null); }
-            else ArenaUpload.Stop();
+            ArenaUpload.Start(()=>ReplayLibrary.UserFolder,null); // 전적 사이트 자동 업로드: 런처가 떠 있는 동안 30초마다 리플레이 폴더를 살핍니다
         }
 
         void UseGameIcon() {
@@ -132,10 +125,17 @@ namespace Esl {
 
         void Status(string s) { if(String.IsNullOrEmpty(s))return; Log.Write(s); if(!main.IsDisposed)main.SetStatus(s); }
 
-        async void CheckUpdate(bool interactive) {
+        // 업데이트는 런처를 다시 시작하므로, 게임 다운로드는 업데이트 확인이 끝난 뒤에 묻습니다.
+        async void FirstRun() {
+            if(settings.AutoUpdate)await CheckUpdateAsync(false);
+            if(gameFolder==null&&!exiting&&!main.IsDisposed&&main.Visible)GetGame();
+        }
+
+        async void CheckUpdate(bool interactive) { await CheckUpdateAsync(interactive); }
+        async System.Threading.Tasks.Task CheckUpdateAsync(bool interactive) {
             if(checking)return;
             checking=true; main.SetState(GameRunning,true);
-            try { await Updater.CheckAsync(main,interactive,Status); } // 업데이트하면 새 버전으로 다시 시작합니다
+            try { if(await Updater.CheckAsync(main,interactive,Status))exiting=true; } // 업데이트하면 새 버전으로 다시 시작합니다
             finally { checking=false; if(!main.IsDisposed)main.SetState(GameRunning,false); }
         }
 
@@ -148,12 +148,29 @@ namespace Esl {
             main.Activate(); main.BringToFront();
         }
 
+        // 게임을 찾지 못했을 때: 다운로드할지 먼저 묻고, 이미 있으면 폴더를 고르게 합니다.
+        bool gettingGame;
+        bool GetGame() {
+            if(gettingGame)return false;
+            gettingGame=true;
+            try {
+                DialogResult answer; string folder;
+                using(var f=new GameDownloadForm(main.Icon)) { answer=f.ShowDialog(main); folder=f.Folder; }
+                if(answer==DialogResult.Retry)return ChooseFolder();
+                if(answer!=DialogResult.OK)return false;
+                SetGameFolder(folder); Status("게임을 설치했습니다: "+folder);
+                return true;
+            } finally { gettingGame=false; }
+        }
+
+        void SetGameFolder(string folder) { gameFolder=Path.GetFullPath(folder); settings.GameFolder=gameFolder; settings.Save(); main.SetFolder(gameFolder); UseGameIcon(); }
+
         bool ChooseFolder() {
             using(var dlg=new FolderBrowserDialog{Description=AppInfo.GameExe+"가 있는 게임 폴더를 선택하세요.",ShowNewFolderButton=false}) {
                 if(gameFolder!=null)dlg.SelectedPath=gameFolder;
                 while(dlg.ShowDialog()==DialogResult.OK) {
                     if(GameLocator.IsGameFolder(dlg.SelectedPath)) {
-                        gameFolder=Path.GetFullPath(dlg.SelectedPath); settings.GameFolder=gameFolder; settings.Save(); main.SetFolder(gameFolder); UseGameIcon(); return true;
+                        SetGameFolder(dlg.SelectedPath); return true;
                     }
                     MessageBox.Show("선택한 폴더에 "+AppInfo.GameExe+"가 없습니다.","게임 폴더",MessageBoxButtons.OK,MessageBoxIcon.Warning);
                 }
@@ -161,7 +178,7 @@ namespace Esl {
             return false;
         }
 
-        bool GameRunning { get { return session!=null&&session.Process!=null&&!session.Process.HasExited; } }
+        bool GameRunning { get { return session!=null&&session.Running; } }
 
         void PlayReplay(IWin32Window owner,string path) {
             if(GameRunning) {
@@ -176,13 +193,25 @@ namespace Esl {
             StartGame(path);
         }
 
+        // 이 런처가 켜지 않은 게임이 정말 실행 중이면 끝낼지 묻습니다. 계속해도 되면 true.
+        static bool CloseOtherGame() {
+            var others=Process.GetProcessesByName(Path.GetFileNameWithoutExtension(AppInfo.GameExe)).Where(p=>GameSession.Alive(p.Id)).ToArray();
+            if(others.Length==0)return true;
+            if(MessageBox.Show("다른 곳에서 실행한 게임이 이미 켜져 있습니다. 화면에 보이지 않으면 끝나지 않고 남은 게임일 수 있습니다.\n\n그 게임을 강제로 끝내고 새로 시작할까요?","ESL 런처",
+                MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return false;
+            foreach(var p in others) {
+                try { Log.Write("남은 게임 종료 pid="+p.Id); p.Kill(); p.WaitForExit(5000); }
+                catch(Exception ex) { Log.Write("남은 게임 종료 실패: "+ex.Message); }
+            }
+            if(!others.Any(p=>GameSession.Alive(p.Id)))return true;
+            MessageBox.Show("게임을 끝내지 못했습니다. 작업 관리자에서 "+AppInfo.GameExe+"를 끝낸 뒤 다시 시도해 주세요.","ESL 런처",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            return false;
+        }
+
         void StartGame(string playReplay) {
             if(GameRunning) { tray.ShowBalloonTip(3000,"ESL 런처","게임이 이미 실행 중입니다.",ToolTipIcon.Info); return; }
-            if(Process.GetProcessesByName(Path.GetFileNameWithoutExtension(AppInfo.GameExe)).Length>0) {
-                MessageBox.Show("다른 곳에서 실행한 게임이 이미 켜져 있습니다.\n그 게임을 끈 뒤 다시 시도해 주세요.","ESL 런처",MessageBoxButtons.OK,MessageBoxIcon.Information);
-                return;
-            }
-            if(gameFolder==null&&!ChooseFolder())return;
+            if(!CloseOtherGame())return;
+            if(gameFolder==null&&!GetGame())return;
             if(!String.Equals(settings.GameFolder,gameFolder,StringComparison.OrdinalIgnoreCase)) { settings.GameFolder=gameFolder; settings.Save(); }
             main.Hide();
             var s=new GameSession();
@@ -209,7 +238,7 @@ namespace Esl {
                 replays=new ReplayListForm(()=>gameFolder,select); replays.SettingsRequested+=ShowMain;
             }
             else if(select!=null)replays.SelectFile(select);
-            bool overGame=session!=null&&session.Process!=null&&!session.Process.HasExited;
+            bool overGame=GameRunning;
             replays.TopMost=overGame;
             if(!replays.Visible)replays.Show();
             replays.RefreshList();
