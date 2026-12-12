@@ -87,6 +87,16 @@
 #define FN_SOUND        0x004AC3E0u  /* cdecl (sound, x, y): queues a sound */
 #define FN_NOTICE_A     0x004A98D0u  /* cdecl (text, player or 0xFFFF, sound): screen message with a sound */
 #define FN_NOTICE_B     0x004A9A40u
+#define FN_HIDDEN       0x004A3340u  /* thiscall on 0x892410 (x, y): 1 when the local player never saw the tile */
+#define SITE_INPUT      0x0041C81Eu  /* mouse and keyboard of the battle screen, in front of the simulation step */
+#define SITE_UNIT_PANEL 0x0049ACFDu  /* status panel of the selected unit: thiscall on 0x61E36C (unit, surface) */
+#define SITE_HUD        0x004246A5u  /* everything drawn over the map except pointer and tooltip */
+#define SITE_MAP_TEXT   0x0041C383u  /* cdecl (surface): more text over the finished frame */
+#define CLIP_PLAYER     0x0061E370u
+#define FN_CLIP_ACTIVE  0x004D3EF0u
+#define FN_CLIP_DRAW    0x004D4620u  /* (surface) */
+#define TOOLTIP_FLAG    0x00B65070u  /* word: a tooltip is waiting to be drawn */
+#define MAP_PIXELS_H    0x0041BF45u  /* operand: height of the map picture copied to the screen */
 #define HERO_CHECK      0x0047F714u  /* hero trained: cmp owner,[LOCAL_PLAYER] in front of the entrance clip */
 #define FN_PICK_CLIP    0x00445930u  /* thiscall on 0x8924D4 (unit type, event, text, clip file): picks a clip */
 #define FN_PLAY_CLIP    0x004D45F0u  /* thiscall on 0x61E370 (channel, text, 0xFF, name, clip file) */
@@ -160,6 +170,8 @@ static struct {
     int paused,step,speed; /* speed in percent */
     int fogOff;            /* spectator view: show the whole map (V toggles) */
     int notice;            /* 0 none, 1 reached the end, 2 stopped on a desync */
+    DWORD noticeSince;
+    int hideHud;           /* only the map (U toggles) */
     DWORD gateClock,tickMs,keys;
     HFONT font,small;
     WCHAR names[8][32];    /* player names from the info section */
@@ -859,6 +871,49 @@ static int __cdecl hookNoticeB(DWORD text,DWORD player,DWORD sound) {
     return ((int (__cdecl *)(DWORD,DWORD,DWORD))noticeBOrig)(text,player,sound);
 }
 
+/* The game plays the sounds of a unit, and lets it be clicked, only on tiles the local player has seen. */
+static BYTE *hiddenOrig;
+static int THISCALL hookHidden(void *self,DWORD x,DWORD y) {
+    if(play.active&&play.fogOff)return 0;
+    return ((int (THISCALL *)(void*,DWORD,DWORD))hiddenOrig)(self,x,y);
+}
+static DWORD inputOrig,unitPanelOrig,hudOrig,mapTextOrig;
+static int hookInput(void) {   /* pointing at and selecting units of the other players */
+    revealOn();
+    int r=((Fn0)inputOrig)();
+    revealOff();
+    return r;
+}
+/* Production, research and the queue are drawn only for the owner (0x4799B0, 0x479FE0), so the panel
+ * is drawn as the owner. */
+static int THISCALL hookUnitPanel(void *self,DWORD unit,void *surface) {
+    DWORD *local=(DWORD*)LOCAL_PLAYER,me=*local,id=(WORD)unit;
+    if(play.active&&play.fogOff&&id<UNIT_LIMIT) { BYTE o=*(BYTE*)(UNITS+id*UNIT_STRIDE+0x8E); if(o<8)*local=o; }
+    int r=((int (THISCALL *)(void*,DWORD,void*))unitPanelOrig)(self,unit,surface);
+    *local=me;
+    return r;
+}
+static int hookHud(void) {
+    if(!play.active||!play.hideHud)return ((Fn0)hudOrig)();
+    void *surf=*(void**)BACK_SURFACE; HDC dc;
+    if(!surf)return 0;
+    /* Outside 1024x600 the map ends above the command panel; clear what the panel left there. */
+    DWORD h=*(DWORD*)MAP_PIXELS_H;
+    if(h<600) {
+        void **vt=*(void***)surf;
+        if(((HRESULT (WINAPI *)(void*,HDC*))vt[0x44/4])(surf,&dc)==0&&dc) {
+            PatBlt(dc,0,(int)h,GetDeviceCaps(dc,HORZRES),600-(int)h,BLACKNESS);
+            ((HRESULT (WINAPI *)(void*,HDC))vt[0x68/4])(surf,dc);
+        }
+    }
+    if(((int (THISCALL *)(void*))FN_CLIP_ACTIVE)((void*)CLIP_PLAYER)==1)((int (THISCALL *)(void*,void*))FN_CLIP_DRAW)((void*)CLIP_PLAYER,surf);
+    return 0;
+}
+static int __cdecl hookMapText(void *surface) {
+    if(play.active&&play.hideHud)return 0;
+    return ((int (__cdecl *)(void*))mapTextOrig)(surface);
+}
+
 /* A hero of another player was trained: the game plays the entrance clip only for its owner. */
 void __attribute__((used,cdecl)) eslHeroEntrance(const BYTE *unit) {
     if(!play.active)return;
@@ -910,6 +965,13 @@ static void installSpectator(void) {
     else logLine("replay: unexpected code at the minimap; it follows the recorded player");
     if(!(soundOrig=detourEntry(FN_SOUND,sound,7,(void*)hookSound))||!(noticeAOrig=detourEntry(FN_NOTICE_A,notice,5,(void*)hookNoticeA))
         ||!(noticeBOrig=detourEntry(FN_NOTICE_B,notice,5,(void*)hookNoticeB)))logLine("replay: unexpected code at the sounds; command voices stay on");
+    static const BYTE hidden[6]={0x8B,0x15,0xC4,0x3F,0xB6,0x00};
+    if(!(hiddenOrig=detourEntry(FN_HIDDEN,hidden,6,(void*)hookHidden)))logLine("replay: unexpected code at the fog test; sounds in the fog stay off");
+    struct { DWORD site,*orig; void *hook; } kept[]={   /* a game plugin may have hooked these: keep their targets */
+        {SITE_INPUT,&inputOrig,(void*)hookInput},{SITE_UNIT_PANEL,&unitPanelOrig,(void*)hookUnitPanel},
+        {SITE_HUD,&hudOrig,(void*)hookHud},{SITE_MAP_TEXT,&mapTextOrig,(void*)hookMapText}};
+    for(int i=0;i<4;i++)
+        if(!callTarget(kept[i].site,kept[i].orig)||!patchCall(kept[i].site,kept[i].hook))logLine("replay: no call at %08lX",kept[i].site);
     BYTE *p=(BYTE*)HERO_CHECK; DWORD old;
     if(!memcmp(p,hero,6)&&VirtualProtect(p,6,PAGE_EXECUTE_READWRITE,&old)) {
         p[0]=0xE8; *(LONG*)(p+1)=(LONG)((DWORD)eslHeroStub-(HERO_CHECK+5)); p[5]=0x90;
@@ -930,17 +992,18 @@ static int foreground(void) {
     return pid==GetCurrentProcessId();
 }
 
-/* Space pause, '.' one tick, 1/2/3/4 = 1x/2x/4x/8x. Edge-triggered. */
+/* Space pause, '.' one tick, 1/2/3/4 = 1x/2x/4x/8x, V whole map, U no HUD. Edge-triggered. */
 static void playKeys(void) {
-    static const int vk[]={VK_SPACE,VK_OEM_PERIOD,'1','2','3','4','V'};
+    static const int vk[]={VK_SPACE,VK_OEM_PERIOD,'1','2','3','4','V','U'};
     DWORD now=0;
     if(foreground())
-        for(int i=0;i<7;i++) if(GetAsyncKeyState(vk[i])&0x8000) now|=1u<<i;
+        for(int i=0;i<8;i++) if(GetAsyncKeyState(vk[i])&0x8000) now|=1u<<i;
     DWORD down=now&~play.keys; play.keys=now;
     if(down&1) { play.paused=!play.paused; play.step=0; if(play.notice==2&&!play.paused)play.notice=0; }
     if(down&2) { play.paused=1; play.step=1; }
     for(int i=2;i<6;i++) if(down&(1u<<i)) play.speed=100<<(i-2);
     if(down&64) play.fogOff=!play.fogOff;
+    if(down&128) play.hideHud=!play.hideHud;
 }
 
 static int hookGate(void) {
@@ -959,12 +1022,6 @@ static int hookGate(void) {
     if(now-play.gateClock>iv*4) play.gateClock=now;  /* do not race to catch up after a stall */
     *(DWORD*)GATE_LAST=*(DWORD*)GAME_CLOCK;
     return 1;
-}
-
-static void clockText(WCHAR *out,DWORD ticks) {
-    DWORD s=(DWORD)((unsigned long long)ticks*play.tickMs/1000);
-    if(s>=3600) swprintf(out,16,L"%lu:%02lu:%02lu",s/3600,s/60%60,s%60);
-    else swprintf(out,16,L"%02lu:%02lu",s/60,s%60);
 }
 
 static void shadowText(HDC dc,int x,int y,const WCHAR *t,COLORREF c) {
@@ -1017,35 +1074,29 @@ static void drawOverlay(void) {
     }
     int width=GetDeviceCaps(dc,HORZRES);
     RECT clip; if(GetClipBox(dc,&clip)!=ERROR&&clip.right>0)width=clip.right;
+    if(width<1024)width=800;   /* at 800x600 the buffer is a tile wider than the picture */
     SetBkMode(dc,TRANSPARENT);
     HGDIOBJ old=SelectObject(dc,play.font);
-    DWORD tick=*(DWORD*)TICK;
-    WCHAR now[16],end[16],line[160]; clockText(now,tick); clockText(end,play.lastCmdTick);
-    const WCHAR *state=play.paused?L"Ⅱ 일시정지":L"▶";   /* Ⅱ 일시정지 / ▶ */
-    WCHAR speed[16]; if(play.speed%100) swprintf(speed,16,L"%d.%d배",play.speed/100,play.speed%100/10); else swprintf(speed,16,L"%d배",play.speed/100);
-    swprintf(line,160,L"리플레이  %ls  %ls   %ls / %ls",state,speed,now,end);  /* 리플레이 */
-    SIZE sz; GetTextExtentPoint32W(dc,line,(int)wcslen(line),&sz);
-    int x=(width-sz.cx)/2; if(x<4)x=4;
-    shadowText(dc,x,6,line,play.paused?RGB(255,220,120):RGB(240,240,240));
-    SelectObject(dc,play.small);
-    const WCHAR *help=play.fogOff?L"Space 일시정지 · . 한 틱 · 1/2/3/4 배속(1·2·4·8배) · V 전체 시야 켜짐":L"Space 일시정지 · . 한 틱 · 1/2/3/4 배속(1·2·4·8배) · V 전체 시야 꺼짐";
-    GetTextExtentPoint32W(dc,help,(int)wcslen(help),&sz);
-    shadowText(dc,(width-sz.cx)/2,26,help,RGB(200,200,200));
     drawResources(dc,width);
-    if(play.notice) {
-        SelectObject(dc,play.font);
-        const WCHAR *msg=play.notice==1
-            ?L"리플레이가 끝났습니다. 게임 메뉴에서 나가세요."   /* 리플레이가 끝났습니다. 게임 메뉴에서 나가세요. */
-            :L"기록과 게임 상태가 달라져 재생을 멈췄습니다 (Space: 계속)";  /* 기록과 게임 상태가 달라져 재생을 멈췄습니다 (Space: 계속) */
-        GetTextExtentPoint32W(dc,msg,(int)wcslen(msg),&sz);
-        shadowText(dc,(width-sz.cx)/2,48,msg,play.notice==1?RGB(140,230,140):RGB(255,120,100));
+    /* No playback bar (the viewer asked for a clean picture); only why playback stopped, for a moment. */
+    if(!play.notice)play.noticeSince=0;
+    else {
+        if(!play.noticeSince)play.noticeSince=GetTickCount()|1;
+        if(GetTickCount()-play.noticeSince<6000) {
+            SelectObject(dc,play.font);
+            const WCHAR *msg=play.notice==1?L"리플레이가 끝났습니다. 게임 메뉴에서 나가세요."
+                :L"기록과 게임 상태가 달라져 재생을 멈췄습니다 (Space: 계속)";
+            SIZE sz; GetTextExtentPoint32W(dc,msg,(int)wcslen(msg),&sz);
+            shadowText(dc,(width-sz.cx)/2,200,msg,play.notice==1?RGB(140,230,140):RGB(255,120,100));
+        }
     }
     SelectObject(dc,old);
     ((SurfReleaseDC)vt[0x68/4])(surf,dc);
 }
 
 static int hookPresent(void) {
-    if(play.active) drawOverlay();
+    if(play.active&&play.hideHud) *(WORD*)TOOLTIP_FLAG=0;
+    else if(play.active) drawOverlay();
     return ((Fn0)FN_PRESENT)();
 }
 
@@ -1068,7 +1119,7 @@ static int hookLoadDialog(void) {
         if(!play.bootOnly&&((FnSlot)FN_LOAD)(SLOT_PLAY)) {
             play.active=1; play.finished=0; play.cur=play.hcur=0; play.lastTick=0xFFFFFFFFu;
             play.checks=play.bad=play.firstBad=play.streak=play.diverged=0; memset(play.chunkBad,0,sizeof play.chunkBad);
-            play.paused=play.step=play.notice=0; play.speed=100; play.keys=0; play.fogOff=1;
+            play.paused=play.step=play.notice=0; play.speed=100; play.keys=0; play.fogOff=1; play.hideHud=0;
             { char v[16]=""; GetEnvironmentVariableA("ESL_REPLAY_SPEED",v,sizeof v); int sp=atoi(v); if(sp>=25&&sp<=1600)play.speed=sp; }
             play.tickMs=((FnThisRet)FN_TICK_MS)((void*)TICK_MS_OBJ); play.gateClock=GetTickCount();
 
