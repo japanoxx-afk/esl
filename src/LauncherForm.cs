@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -23,7 +24,7 @@ namespace Esl {
         readonly ComboBox speed=new ComboBox(),scale=new ComboBox();
         readonly TextBox folder=new TextBox();
         readonly Label status=new Label();
-        readonly Button start=new DarkButton(),replays=new DarkButton(),change=new DarkButton(),update=new DarkButton(),history=new DarkButton();
+        readonly Button start=new DarkButton(),replays=new DarkButton(),change=new DarkButton(),update=new DarkButton(),history=new DarkButton(),site=new DarkButton();
         readonly Panel modes=new Panel();
         bool gameRunning,busy,filling;
 
@@ -34,7 +35,9 @@ namespace Esl {
             FormBorderStyle=FormBorderStyle.FixedSingle; MaximizeBox=false; StartPosition=FormStartPosition.CenterScreen;
             BackColor=Back; ForeColor=Text1; Font=new Font("맑은 고딕",9f);
 
-            Controls.Add(new Label{Text="임진록2+ 조선의 반격 ESL",Bounds=new Rectangle(18,14,440,32),ForeColor=Gold,Font=new Font("맑은 고딕",15f,FontStyle.Bold)});
+            Controls.Add(new Label{Text="임진록2+ 조선의 반격 ESL",Bounds=new Rectangle(18,14,296,32),ForeColor=Gold,Font=new Font("맑은 고딕",15f,FontStyle.Bold)});
+
+            Style(site,"조선의반격 전적사이트",new Rectangle(318,16,144,30));
 
             Title("화면 크기 (해상도)",60);
             Option(normal,"기본  800×600 (4:3)",86,settings.WideScreen==false);
@@ -89,6 +92,11 @@ namespace Esl {
             change.Click+=delegate { if(FolderRequested!=null)FolderRequested(); };
             update.Click+=delegate { if(UpdateRequested!=null)UpdateRequested(); };
             history.Click+=delegate { using(var f=new PatchNotesForm(Icon)){ f.TopMost=TopMost; f.ShowDialog(this); } };
+            site.Click+=delegate {
+                string url=ArenaUpload.PublicSite+"/esl/";
+                try { Process.Start(new ProcessStartInfo(url){UseShellExecute=true}); }
+                catch(Exception ex) { Log.Write("전적 사이트 열기 실패: "+ex.Message); SetStatus("브라우저를 열지 못했습니다: "+url); }
+            };
             Shown+=delegate { start.Focus(); };
         }
 
