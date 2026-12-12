@@ -21,7 +21,7 @@ GOT = []
 
 
 def replay(players, net=1, end=True):
-    meta = {"FormatVersion": 1, "LauncherVersion": "0.5.7", "GameExeSha256": "ab" * 32, "Recorded": "2026-12-12T21:00:10",
+    meta = {"FormatVersion": 1, "LauncherVersion": "0.5.8", "GameExeSha256": "ab" * 32, "Recorded": "2026-12-12T21:00:10",
             "Map": "네트워크 128x128" if net else "혼자하기 64x64", "DurationSeconds": 1200, "Ticks": 20000,
             "Players": [{"Slot": i, "Name": n, "Nation": "조선", "Human": h} for i, (n, h) in enumerate(players)]}
     head = json.dumps(meta, ensure_ascii=False).encode()

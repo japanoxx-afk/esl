@@ -145,6 +145,7 @@ static void install(void) {
     logoRemove();
     wideInstall();
     screenInstall();
+    windowInstall();
     replayInstall();
 }
 
