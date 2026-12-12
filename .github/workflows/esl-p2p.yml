@@ -6,16 +6,10 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "native/esl_p2p.c"
-      - "native/test/**"
+      - "native/**"
       - "server/**"
       - ".github/workflows/esl-p2p.yml"
-  pull_request:
-    paths:
-      - "native/esl_p2p.c"
-      - "native/test/**"
-      - "server/**"
-      - ".github/workflows/esl-p2p.yml"
+    branches-ignore: [main]
 
 permissions:
   contents: read
@@ -42,3 +36,26 @@ jobs:
       - name: 시험 — 서버가 늦게 뜰 때 방장이 다시 붙는지
         shell: pwsh
         run: python native/test/run.py late
+
+  # PR 브랜치에서도 런처를 빌드해 받아 볼 수 있게 한다 (릴리스는 release.yml 이 main 에서만 만든다).
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: MINGW32
+          install: mingw-w64-i686-gcc
+      - name: Build
+        shell: powershell
+        run: |
+          $env:ESL_CC="${{ steps.msys2.outputs.msys2-location }}\mingw32\bin\gcc.exe"
+          $env:PATH="${{ steps.msys2.outputs.msys2-location }}\mingw32\bin;$env:PATH"
+          ./scripts/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ESLLauncher-test
+          path: |
+            dist/ESLLauncher.exe
+            dist/esl_menu.dll
