@@ -74,6 +74,24 @@
 #define LOCAL_PLAYER    0x00B63FC4u
 #define FN_MINIMAP      0x004324E0u  /* thiscall on 0xB3DDA8, redraws the minimap from the local vision */
 #define SITE_MINIMAP    0x0041C85Du
+#define FN_HAS_MAP      0x0041C450u  /* returns 1 when the local player may see the minimap */
+#define FN_MAP_PANEL    0x0041C490u  /* opens, redraws or closes the minimap panel */
+#define SITE_MAP_PANEL  0x0041C294u
+#define MAP_SHOWN       0x00975980u  /* dword: the panel is open (hashed) */
+#define MAP_REDRAWN     0x00975984u  /* dword: tick of its last redraw (hashed) */
+#define UNITS           0x0066B790u
+#define UNIT_STRIDE     0x758u
+#define UNIT_LIMIT      1200u
+#define UNIT_LIST       0x00974FA8u  /* words: indices of the living units */
+#define UNIT_COUNT      0x00975908u
+#define FN_SOUND        0x004AC3E0u  /* cdecl (sound, x, y): queues a sound */
+#define FN_NOTICE_A     0x004A98D0u  /* cdecl (text, player or 0xFFFF, sound): screen message with a sound */
+#define FN_NOTICE_B     0x004A9A40u
+#define HERO_CHECK      0x0047F714u  /* hero trained: cmp owner,[LOCAL_PLAYER] in front of the entrance clip */
+#define FN_PICK_CLIP    0x00445930u  /* thiscall on 0x8924D4 (unit type, event, text, clip file): picks a clip */
+#define FN_PLAY_CLIP    0x004D45F0u  /* thiscall on 0x61E370 (channel, text, 0xFF, name, clip file) */
+#define UNIT_TYPES      0x009B5238u
+#define UNIT_TYPE_SIZE  0x394u
 
 #define SLOT_RECORD     7771
 #define SLOT_PLAY       7772
@@ -144,6 +162,7 @@ static struct {
     int notice;            /* 0 none, 1 reached the end, 2 stopped on a desync */
     DWORD gateClock,tickMs,keys;
     HFONT font,small;
+    WCHAR names[8][32];    /* player names from the info section */
     char pathA[MAX_PATH]; WCHAR pathW[MAX_PATH];
     HANDLE requestEvent;
 } play;
@@ -151,6 +170,7 @@ static struct {
 static int installed;
 static void revealOn(void);
 static void revealOff(void);
+static int inCommands;
 
 /* The "under attack" alert (0x48B7A0) has an 8-second cooldown measured with the wall clock
  * [0x9B5210] and stores its time and place in hashed memory (0x9741FC, 0x664E00, message text).
@@ -579,6 +599,22 @@ static void playStop(const char *why) {
     play.active=play.pending=0;
 }
 
+/* Player names from the header ("Slot":n,"Name":"..."); the game's own name table holds the last lobby. */
+static void readNames(const char *json,DWORD n) {
+    memset(play.names,0,sizeof play.names);
+    char *t=malloc(n+1); if(!t)return;
+    memcpy(t,json,n); t[n]=0;
+    for(const char *p=t;(p=strstr(p,"\"Slot\":"))!=NULL;) {
+        int slot=atoi(p+=7); const char *v=strstr(p,"\"Name\":\"");
+        if(!v)break;
+        char name[96]; int o=0;
+        for(v+=8;*v&&*v!='"'&&o<(int)sizeof name-1;v++) { if(*v=='\\'&&v[1])v++; name[o++]=*v; }
+        name[o]=0; p=v;
+        if(slot>=0&&slot<8&&!MultiByteToWideChar(CP_UTF8,0,name,-1,play.names[slot],32))play.names[slot][0]=0;
+    }
+    free(t);
+}
+
 static int playOpen(const WCHAR *file) {
     playStop("replaced");
     free(play.file); play.file=NULL; play.fileSize=0;
@@ -588,7 +624,8 @@ static int playOpen(const WCHAR *file) {
     const BYTE *start=NULL; DWORD startLen=0;
     if(size<16||memcmp(p,"ESLRPL01",8)) goto bad;
     DWORD pos=12+*(DWORD*)(p+8);
-    if(pos>size) goto bad;
+    if(pos<12||pos>size) goto bad;
+    readNames((const char*)p+12,pos-12);
     for(;;) {
         if(pos+4>size) goto bad;
         DWORD tag=*(DWORD*)(p+pos); pos+=4;
@@ -710,7 +747,10 @@ static int hookConsumer(void) {
             if(GetTickCount()-rec.lastFlush>=JOURNAL_FLUSH_MS)journalFlush();
         }
     }
-    return ((Fn0)FN_CONSUMER)();
+    inCommands=1;
+    int r=((Fn0)FN_CONSUMER)();
+    inCommands=0;
+    return r;
 }
 
 static int hookBattleFrame(void) {
@@ -725,13 +765,23 @@ static int hookBattleFrame(void) {
 
 /* ---------- playback controls and overlay ---------- */
 
-/* Spectator view. The vision grid is simulation state (it is saved and hashed), so it is only
- * cleared while the frame is drawn and put back before the next simulation step. */
+/* Spectator view. The vision grid and the visibility fields of the units are simulation state (they
+ * are saved and hashed), so they are only changed while the frame is drawn and put back before the
+ * next simulation step. */
 static BYTE fogSave[VISION_GROUP];
 static BYTE *fogGrid;
+static struct { BYTE *unit; DWORD inSight; BYTE visible,seen,fade; } unitSave[UNIT_LIMIT];
+static unsigned unitSaved,unitGroup;
 
 static void revealOff(void) {
-    if(fogGrid) { memcpy(fogGrid,fogSave,VISION_GROUP); fogGrid=NULL; }
+    if(!fogGrid)return;
+    memcpy(fogGrid,fogSave,VISION_GROUP); fogGrid=NULL;
+    for(unsigned i=0;i<unitSaved;i++) {
+        BYTE *u=unitSave[i].unit;
+        u[0x34]=unitSave[i].visible; u[0x5A+unitGroup]=unitSave[i].seen; u[0x62+unitGroup]=unitSave[i].fade;
+        *(DWORD*)(u+0x38)=unitSave[i].inSight;
+    }
+    unitSaved=0;
 }
 static void revealOn(void) {
     if(fogGrid||!play.active||!play.fogOff||*(WORD*)0x004ED818!=3)return;
@@ -740,6 +790,131 @@ static void revealOn(void) {
     fogGrid=(BYTE*)(VISION_GRID+g*VISION_GROUP);
     memcpy(fogSave,fogGrid,VISION_GROUP);
     memset(fogGrid,0,VISION_GROUP);
+    /* The simulation decides per unit and vision group whether it is drawn (0x48D402). */
+    unsigned n=*(WORD*)UNIT_COUNT; if(n>UNIT_LIMIT)n=UNIT_LIMIT;
+    unitGroup=g; unitSaved=0;
+    for(unsigned i=0;i<n;i++) {
+        WORD k=((WORD*)UNIT_LIST)[i]; if(k>=UNIT_LIMIT)continue;
+        BYTE *u=(BYTE*)(UNITS+k*UNIT_STRIDE);
+        unitSave[unitSaved].unit=u;
+        unitSave[unitSaved].visible=u[0x34]; unitSave[unitSaved].seen=u[0x5A+g]; unitSave[unitSaved].fade=u[0x62+g];
+        unitSave[unitSaved++].inSight=*(DWORD*)(u+0x38);
+    }
+    for(unsigned i=0;i<unitSaved;i++) {   /* after all saves, so that a unit listed twice is restored correctly */
+        BYTE *u=unitSave[i].unit;
+        u[0x34]=1; u[0x5A+g]=1; u[0x62+g]=0; *(DWORD*)(u+0x38)=1;
+    }
+}
+
+/* The minimap needs a building or a technology in the game; a spectator always gets it. */
+static int hookHasMap(void) {
+    return play.active&&play.fogOff?1:((Fn0)FN_HAS_MAP)();
+}
+/* The panel keeps two hashed values. The spectator's panel works on its own copy, and the game's
+ * values change as they did for the recorded player. */
+static int hookMapPanel(void) {
+    static DWORD shown,redrawn;
+    static int own;
+    if(!play.active||!(play.fogOff||own)) { own=0; return ((Fn0)FN_MAP_PANEL)(); }
+    DWORD *pShown=(DWORD*)MAP_SHOWN,*pDrawn=(DWORD*)MAP_REDRAWN,keepShown=*pShown,keepDrawn=*pDrawn,tick=*(DWORD*)TICK;
+    if(!own) { own=1; shown=1; redrawn=tick-1000; }
+    *pShown=shown; *pDrawn=redrawn;
+    int r=((Fn0)FN_MAP_PANEL)();
+    shown=*pShown; redrawn=*pDrawn;
+    if(((Fn0)FN_HAS_MAP)()) {
+        if(keepShown) { LONG d=(LONG)(tick-keepDrawn); if((d<0?-d:d)>=0x1E)keepDrawn=tick; }
+        keepShown=1;
+    } else keepShown=0;
+    *pShown=keepShown; *pDrawn=keepDrawn;
+    if(!play.fogOff&&shown==keepShown)own=0;
+    return r;
+}
+
+/* ---------- sounds, messages and hero entrances during playback ---------- */
+
+static int inCommands;     /* the command executor is running */
+static int testSound;      /* test: log every sound */
+static BYTE *soundOrig,*noticeAOrig,*noticeBOrig;
+
+/* Acknowledgements ("rally point set", unit voices) belong to the recorded player, not to the viewer. */
+static int __cdecl hookSound(DWORD id,DWORD x,DWORD y) {
+    if(testSound&&play.active)logLine("sound: %lX tick %lu commands %d from %p",id,*(DWORD*)TICK,inCommands,__builtin_return_address(0));
+    if(play.active&&inCommands)return 1;
+    return ((int (__cdecl *)(DWORD,DWORD,DWORD))soundOrig)(id,x,y);
+}
+/* Messages of one player: addressed to that player, the answer to a command, or - with 0xFFFF but no
+ * sound of their own - errors such as "not enough rice", which the game sends after its own test for
+ * the local player. What is left is for everybody. */
+static int privateNotice(DWORD player,DWORD sound) {
+    return (WORD)player!=0xFFFF||!(WORD)sound||inCommands;
+}
+static int __cdecl hookNoticeA(DWORD text,DWORD player,DWORD sound) {
+    if(testSound&&play.active)logLine("notice: '%.80s' player %d sound %lX tick %lu commands %d from %p",text?(const char*)text:"",(short)player,sound,*(DWORD*)TICK,inCommands,__builtin_return_address(0));
+    if(play.active&&privateNotice(player,sound))return 0;
+    return ((int (__cdecl *)(DWORD,DWORD,DWORD))noticeAOrig)(text,player,sound);
+}
+static int __cdecl hookNoticeB(DWORD text,DWORD player,DWORD sound) {
+    if(testSound&&play.active)logLine("notice: '%.80s' player %d sound %lX tick %lu commands %d from %p",text?(const char*)text:"",(short)player,sound,*(DWORD*)TICK,inCommands,__builtin_return_address(0));
+    if(play.active&&privateNotice(player,sound))return 0;
+    return ((int (__cdecl *)(DWORD,DWORD,DWORD))noticeBOrig)(text,player,sound);
+}
+
+/* A hero of another player was trained: the game plays the entrance clip only for its owner. */
+void __attribute__((used,cdecl)) eslHeroEntrance(const BYTE *unit) {
+    if(!play.active)return;
+    DWORD type=*(DWORD*)(unit+0x320); char text[256]="",clip[256]="";
+    if(type>=400)return;
+    if(testSound)logLine("hero: type %lu of player %d, tick %lu",type,unit[0x8E],*(DWORD*)TICK);
+    if(((int (THISCALL *)(void*,DWORD,DWORD,char*,char*))FN_PICK_CLIP)((void*)0x008924D4u,type,6,text,clip)!=1)return;
+    ((int (THISCALL *)(void*,DWORD,char*,DWORD,DWORD,char*))FN_PLAY_CLIP)((void*)0x0061E370u,0,text,0xFF,
+        *(DWORD*)(0x009B53D0u+type*UNIT_TYPE_SIZE),clip);
+}
+__asm__(
+    ".text\n"
+    ".globl _eslHeroStub\n"
+    "_eslHeroStub:\n"          /* ecx = owner, esi = unit; leaves the flags of the replaced compare */
+    "  cmpl 0xB63FC4,%ecx\n"
+    "  je 1f\n"
+    "  pushal\n"
+    "  cld\n"
+    "  pushl %esi\n"
+    "  call _eslHeroEntrance\n"
+    "  addl $4,%esp\n"
+    "  popal\n"
+    "  cmpl 0xB63FC4,%ecx\n"
+    "1: ret\n");
+void eslHeroStub(void);
+
+/* Replaces the first n bytes (whole instructions without relative addresses) by a jump to hook and
+ * returns code that runs the original function. */
+static BYTE *detourEntry(DWORD at,const BYTE *expect,int n,void *hook) {
+    BYTE *p=(BYTE*)at,*t; DWORD old;
+    if(memcmp(p,expect,n))return NULL;
+    t=VirtualAlloc(NULL,32,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE); if(!t)return NULL;
+    memcpy(t,p,n); t[n]=0xE9; *(LONG*)(t+n+1)=(LONG)(at+n-(DWORD)(t+n+5));
+    if(!VirtualProtect(p,n,PAGE_EXECUTE_READWRITE,&old))return NULL;
+    p[0]=0xE9; *(LONG*)(p+1)=(LONG)((DWORD)hook-(at+5)); for(int i=5;i<n;i++)p[i]=0x90;
+    VirtualProtect(p,n,old,&old); FlushInstructionCache(GetCurrentProcess(),p,n);
+    return t;
+}
+
+/* Everything here only changes what a spectator sees and hears; a game build that differs at one of
+ * these places loses that part, not the replay. */
+static void installSpectator(void) {
+    static const BYTE sound[7]={0x66,0x8B,0x15,0xFE,0xAA,0x05,0x01},notice[5]={0x66,0x8B,0x44,0x24,0x08};
+    static const BYTE hero[6]={0x3B,0x0D,0xC4,0x3F,0xB6,0x00};
+    static const DWORD hasMap[]={0x0041C29Eu,0x0041C490u,0x0041C544u,0x0041E43Du};
+    DWORD t; int ok=callTarget(SITE_MAP_PANEL,&t)&&t==FN_MAP_PANEL;
+    for(int i=0;i<4;i++)ok=ok&&callTarget(hasMap[i],&t)&&t==FN_HAS_MAP;
+    if(ok) { patchCall(SITE_MAP_PANEL,(void*)hookMapPanel); for(int i=0;i<4;i++)patchCall(hasMap[i],(void*)hookHasMap); }
+    else logLine("replay: unexpected code at the minimap; it follows the recorded player");
+    if(!(soundOrig=detourEntry(FN_SOUND,sound,7,(void*)hookSound))||!(noticeAOrig=detourEntry(FN_NOTICE_A,notice,5,(void*)hookNoticeA))
+        ||!(noticeBOrig=detourEntry(FN_NOTICE_B,notice,5,(void*)hookNoticeB)))logLine("replay: unexpected code at the sounds; command voices stay on");
+    BYTE *p=(BYTE*)HERO_CHECK; DWORD old;
+    if(!memcmp(p,hero,6)&&VirtualProtect(p,6,PAGE_EXECUTE_READWRITE,&old)) {
+        p[0]=0xE8; *(LONG*)(p+1)=(LONG)((DWORD)eslHeroStub-(HERO_CHECK+5)); p[5]=0x90;
+        VirtualProtect(p,6,old,&old); FlushInstructionCache(GetCurrentProcess(),p,6);
+    } else logLine("replay: unexpected code at the hero entrance; only the recorded player's heroes are shown");
 }
 
 static int THISCALL hookMinimap(void *self) {
@@ -802,6 +977,34 @@ static void shadowText(HDC dc,int x,int y,const WCHAR *t,COLORREF c) {
 typedef HRESULT (WINAPI *SurfGetDC)(void*,HDC*);
 typedef HRESULT (WINAPI *SurfReleaseDC)(void*,HDC);
 
+/* Rice, wood and upkeep of every player, right aligned below the game clock. The game's own display
+ * (top left) shows only the recorded player. */
+static void drawResources(HDC dc,int width) {
+    static const WCHAR *const head[5]={L"",L"",L"쌀",L"나무",L"전비"};   /* 쌀 나무 전비 */
+    static const int right[5]={0,0,150,90,8};    /* distance of each right edge from the screen edge */
+    int y=44; SIZE sz;
+    SelectObject(dc,play.small);
+    for(int c=2;c<5;c++) {
+        GetTextExtentPoint32W(dc,head[c],(int)wcslen(head[c]),&sz);
+        shadowText(dc,width-right[c]-sz.cx,y,head[c],RGB(200,200,200));
+    }
+    y+=16;
+    for(int i=0;i<8;i++) {
+        const BYTE *row=(const BYTE*)(PLAYER_TABLE+i*PLAYER_STRIDE);
+        if(row[0]<1||row[0]>3)continue;
+        static const WCHAR *const nation[4]={L"",L"조선",L"일본",L"명"};   /* 조선 일본 명 */
+        WCHAR t[5][64];
+        swprintf(t[1],64,play.names[i][0]?L"%ls (%ls)":L"%ls%ls",play.names[i],nation[row[0]]);
+        swprintf(t[2],64,L"%ld",*(LONG*)(row+0x14)); swprintf(t[3],64,L"%ld",*(LONG*)(row+0x18));
+        swprintf(t[4],64,L"%ld/%d",*(LONG*)(row+0x1C)+*(short*)(row+0x200C),*(short*)(row+0x2012));
+        for(int c=1;c<5;c++) {
+            GetTextExtentPoint32W(dc,t[c],(int)wcslen(t[c]),&sz);
+            shadowText(dc,width-(c==1?200:right[c])-sz.cx,y,t[c],c==1?RGB(255,230,150):RGB(240,240,240));
+        }
+        y+=16;
+    }
+}
+
 static void drawOverlay(void) {
     void *surf=*(void**)BACK_SURFACE;
     if(!surf)return;
@@ -828,6 +1031,7 @@ static void drawOverlay(void) {
     const WCHAR *help=play.fogOff?L"Space 일시정지 · . 한 틱 · 1/2/3/4 배속(1·2·4·8배) · V 전체 시야 켜짐":L"Space 일시정지 · . 한 틱 · 1/2/3/4 배속(1·2·4·8배) · V 전체 시야 꺼짐";
     GetTextExtentPoint32W(dc,help,(int)wcslen(help),&sz);
     shadowText(dc,(width-sz.cx)/2,26,help,RGB(200,200,200));
+    drawResources(dc,width);
     if(play.notice) {
         SelectObject(dc,play.font);
         const WCHAR *msg=play.notice==1
@@ -891,7 +1095,7 @@ static int hookMenuLoad(int slot) {
 
 void replayOnTitle(void) {
     if(!installed)return;
-    fogGrid=NULL;  /* the battle is gone; nothing to put back */
+    fogGrid=NULL; unitSaved=0;  /* the battle is gone; nothing to put back */
     recordFinish("back to menu");
     if(play.active)playStop("ended at the main menu");
 }
@@ -942,6 +1146,7 @@ void replayInstall(void) {
         if(!patchCall(s[i].site,s[i].hook)) { logLine("replay: patch failed at %08lX",s[i].site); return; }
     sprintf(name,"Local\\ESL.Launcher.PlayReplay.%lu",GetCurrentProcessId());
     play.requestEvent=CreateEventA(NULL,FALSE,FALSE,name);
+    installSpectator();
     installed=1;
     recoverJournals();
 
@@ -955,5 +1160,6 @@ void replayInstall(void) {
     flag[0]=0; GetEnvironmentVariableA("ESL_REPLAY_DUMP",flag,sizeof flag); dumpTick=strtoul(flag,NULL,10);
     flag[0]=0; GetEnvironmentVariableA("ESL_REPLAY_TEST_STOP",flag,sizeof flag); testStopTick=strtoul(flag,NULL,10);
     flag[0]=0; GetEnvironmentVariableA("ESL_REPLAY_TEST_RECPLAY",flag,sizeof flag); testRecPlay=flag[0]=='1';
+    flag[0]=0; GetEnvironmentVariableA("ESL_REPLAY_TEST_SOUND",flag,sizeof flag); testSound=flag[0]=='1';
     logLine("replay: installed (record %s)",rec.enabled?"on":"off");
 }
