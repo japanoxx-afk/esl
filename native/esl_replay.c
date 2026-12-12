@@ -69,6 +69,13 @@
 #define MAP_WIDTH       0x00B3DE34u  /* words */
 #define MAP_HEIGHT      0x00B3DE36u
 #define SCENARIO_NO     0x009E1DD8u
+/* Battle setup block 0x632C9C (copied to 0x632F7C at battle start by 0x41B9B0 / 0x41BC40). 0x424D55 picks the map:
+ * word [0x632D54]==1 -> 0x41BC40 loads <game>\cusmap\<name> with name = CP949 [0x632D56] ("xxx.map", written by
+ * sprintf("%s.map") at 0x4B798D, buffer up to 0x632D92); otherwise 0x41B9B0 generates a random map whose size comes from
+ * [0x632D4A] (0 = 100x100, 1 = 140x140, 2 = custom). */
+#define MAP_USE_FILE    0x00632D54u
+#define MAP_FILE_NAME   0x00632D56u
+#define MAP_FILE_LEN    60u
 #define VISION_GRID     0x0089D58Eu  /* 8 vision groups x 180 x 180 bytes: 0 seen, 1 explored (fog), 2 never seen */
 #define VISION_GROUP    32400u
 #define LOCAL_PLAYER    0x00B63FC4u
@@ -363,8 +370,12 @@ static void describeGame(Session *s) {
     }
     snprintf(s->players+o,sizeof s->players-o,"]");
     int w=*(WORD*)MAP_WIDTH,h=*(WORD*)MAP_HEIGHT,sc=*(WORD*)SCENARIO_NO;
+    char file[MAP_FILE_LEN+1]; memcpy(file,(const void*)MAP_FILE_NAME,MAP_FILE_LEN); file[MAP_FILE_LEN]=0;
+    int nl=(int)strlen(file);
+    if(nl>4&&_stricmp(file+nl-4,".map")==0) file[nl-=4]=0;   /* "독도.map" -> "독도" */
     if(sc) sprintf(s->map,"\xEC\x8B\x9C\xEB\x82\x98\xEB\xA6\xAC\xEC\x98\xA4 %d\xEC\x9E\xA5",sc);  /* 시나리오 N장 */
-    else if(w>0&&w<=1024&&h>0&&h<=1024) sprintf(s->map,"%s %dx%d",s->net?"\xEB\x84\xA4\xED\x8A\xB8\xEC\x9B\x8C\xED\x81\xAC":"\xED\x98\xBC\xEC\x9E\x90\xED\x95\x98\xEA\xB8\xB0",w,h);  /* 네트워크 / 혼자하기 */
+    else if(*(WORD*)MAP_USE_FILE==1&&nl>0) jsonText(s->map,sizeof s->map,file,MAP_FILE_LEN);   /* 사용자 지도: 파일 이름 */
+    else if(w>0&&w<=1024&&h>0&&h<=1024) sprintf(s->map,"\xEB\x9E\x9C\xEB\x8D\xA4\xEB\xA7\xB5 %dx%d",w,h);  /* 랜덤맵 WxH (지도를 고르지 않은 경기) */
     else s->map[0]=0;
 }
 
