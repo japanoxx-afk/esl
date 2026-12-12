@@ -54,6 +54,7 @@
 - **강제 종료 복구**: 녹화 중에는 `%LOCALAPPDATA%\ESL\tmp\session-<pid>.dat`에 2초마다 기록을 덧붙입니다. 게임이 비정상 종료되면 다음 게임 실행 때 이 파일로 리플레이를 만듭니다.
 - 목록에는 날짜, 맵(모드·크기), 참가자(이름·진영), 길이가 나옵니다. `.eslreplay`는 탐색기 더블클릭으로도 열립니다(현재 사용자 범위 파일 연결).
 - 같은 `[ESL]Syw2plus.exe`(SHA-256)로 기록한 리플레이만 재생합니다.
+- **전적 사이트 자동 업로드** (`src/ArenaUpload.cs`): 런처가 켜져 있는 동안 30초마다 리플레이 폴더를 살펴, 인터넷 대전(기록 정보 `net=1`)이고 사람이 둘 이상인 기록을 RTS ARENA(`POST /api/esl/replays`, rtsarena `arena/games/esl.py`)에 올립니다. 승패는 사이트가 NAS 서버 전적(`esl-live/data/matches.json`)에서 가져옵니다. 업로드 키는 빌드 때 GitHub Secret `ARENA_UPLOAD_TOKEN`(rtsarena 스택과 같은 값)에서 넣고 저장소에는 두지 않습니다. 결과는 `%LOCALAPPDATA%\ESL\arena-upload.json`·`launcher.log`. 시험: `python tests/arena_upload/run.py`(가짜 사이트로만 보냄).
 
 자세한 구조와 게임 주소는 [docs/REPLAY.md](docs/REPLAY.md)를 참고하세요.
 

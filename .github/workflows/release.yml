@@ -17,6 +17,8 @@ jobs:
           install: mingw-w64-i686-gcc
       - name: Build
         shell: powershell
+        env:
+          ARENA_UPLOAD_TOKEN: ${{ secrets.ARENA_UPLOAD_TOKEN }}   # 전적 사이트 업로드 키 (rtsarena 스택과 같은 값)
         run: |
           $env:ESL_CC="${{ steps.msys2.outputs.msys2-location }}\mingw32\bin\gcc.exe"
           $env:PATH="${{ steps.msys2.outputs.msys2-location }}\mingw32\bin;$env:PATH"

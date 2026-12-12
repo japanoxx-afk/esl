@@ -14,6 +14,7 @@ namespace Esl {
         public bool Windowed=false;   // 창모드
         public int WindowScale=150;   // 창 크기(%): 게임 화면의 몇 배로 띄울지
         public bool LockMouse=true;   // 창모드에서 마우스를 창 안에 가둠(화면 끝 스크롤이 쉬움)
+        public bool ArenaUpload=true; // 인터넷 대전 리플레이를 전적 사이트(RTS ARENA)에 자동으로 올림
 
         static string FilePath { get { return Path.Combine(AppInfo.DataDirectory,"settings.json"); } }
 

@@ -46,7 +46,7 @@ namespace Esl {
     public static class ReplayFile {
         public static readonly byte[] Magic=Encoding.ASCII.GetBytes("ESLRPL01");
         public const int MaxMeta=64*1024;
-        public const uint TagInitialState=1,TagCommands=2,TagEnd=0xFFFFFFFF;
+        public const uint TagInitialState=1,TagCommands=2,TagInfo=4,TagEnd=0xFFFFFFFF;
 
         public static ReplayMeta ReadMeta(Stream s) {
             var r=new BinaryReader(s);
