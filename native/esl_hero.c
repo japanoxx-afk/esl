@@ -54,7 +54,7 @@ static Cell cells[MAX_CELLS]; static int cellCount;
 static Pic pics[MAX_PICS]; static int picCount;
 static BYTE pal[256][3]; static int havePal;
 static BYTE cBlack,cGold,cEnemy,cGreen,cRed,cBlue,cDark;
-static DWORD picked,lastTick; static int swallow;
+static DWORD picked,lastTick; static int swallow,off;   /* off: switched off in the launcher (ESL_HERO_PROFILE=0) */
 
 static BYTE *unitOf(DWORD id) {   /* NULL when the hero died (the id holds a serial number) */
     DWORD i=id&0xFFFF; BYTE *u=(BYTE*)(UNITS+i*UNIT_STRIDE);
@@ -147,7 +147,7 @@ void heroHide(void) { cellCount=0; }
 /* After the HUD of a battle frame, before it is shown. The surface is not locked here. */
 void heroDraw(int all) {
     void *surf=*(void**)BACK_SURFACE;
-    if(!surf) { cellCount=0; return; }
+    if(off||!surf) { cellCount=0; return; }
     collect(all);
     if(!cellCount)return;
     if(!havePal)readPalette(surf);
@@ -205,6 +205,8 @@ void heroInput(void) {
 }
 
 void heroInstall(void) {
-    DWORD t;
+    DWORD t; char v[8]="";
+    GetEnvironmentVariableA("ESL_HERO_PROFILE",v,sizeof v); off=v[0]=='0';
+    if(off) { logLine("hero: portraits switched off in the launcher"); return; }
     if(!callTarget(SITE_EVENT,&t)||t!=FN_EVENT||!patchCall(SITE_EVENT,(void*)hookEvent))logLine("hero: unexpected code at the input queue; portraits cannot be clicked");
 }
