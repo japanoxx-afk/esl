@@ -192,6 +192,7 @@ namespace Esl {
         void OnGameExited() {
             if(replays!=null&&!replays.IsDisposed&&replays.Visible) { replays.TopMost=false; replays.RefreshList(); } // 리플레이 목록은 그대로 둡니다
             main.SetStatus(""); ShowMain();
+            if(settings.AutoUpdate)CheckUpdate(false); // 런처를 켜 둔 채 게임만 다시 켜도 새 버전을 받도록
         }
 
         void ShowReplays(string select) {

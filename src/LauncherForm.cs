@@ -23,14 +23,14 @@ namespace Esl {
         readonly ComboBox speed=new ComboBox(),scale=new ComboBox();
         readonly TextBox folder=new TextBox();
         readonly Label status=new Label();
-        readonly Button start=new DarkButton(),replays=new DarkButton(),change=new DarkButton(),update=new DarkButton();
+        readonly Button start=new DarkButton(),replays=new DarkButton(),change=new DarkButton(),update=new DarkButton(),history=new DarkButton();
         readonly Panel modes=new Panel();
         bool gameRunning,busy,filling;
 
         public event Action StartRequested,ReplaysRequested,FolderRequested,UpdateRequested;
 
         public LauncherForm(Settings settings) {
-            Text="ESL 런처 "+AppInfo.Version; ClientSize=new Size(480,566);
+            Text="ESL 런처 "+PatchNotes.CurrentLabel; ClientSize=new Size(480,566);
             FormBorderStyle=FormBorderStyle.FixedSingle; MaximizeBox=false; StartPosition=FormStartPosition.CenterScreen;
             BackColor=Back; ForeColor=Text1; Font=new Font("맑은 고딕",9f);
 
@@ -61,11 +61,12 @@ namespace Esl {
             folder.Bounds=new Rectangle(30,409,344,23); folder.ReadOnly=true; folder.BackColor=Color.FromArgb(40,34,26); folder.ForeColor=Text1; folder.BorderStyle=BorderStyle.FixedSingle; folder.TabStop=false; Controls.Add(folder);
             Style(change,"변경",new Rectangle(382,407,80,27));
 
-            Option(autoUpdate,"런처를 켤 때 업데이트 확인",446,settings.AutoUpdate); autoUpdate.Width=230;
+            Option(autoUpdate,"자동으로 업데이트 확인",446,settings.AutoUpdate); autoUpdate.Width=230;
+            Style(history,"업데이트 내역 보기",new Rectangle(140,510,134,40));
             Style(update,"지금 업데이트 확인",new Rectangle(322,444,140,27));
 
             status.Bounds=new Rectangle(18,482,444,20); status.ForeColor=Dim; status.AutoEllipsis=true; Controls.Add(status);
-            Style(replays,"리플레이 목록",new Rectangle(18,510,130,40));
+            Style(replays,"리플레이 목록",new Rectangle(18,510,114,40));
             Style(start,"게임 시작",new Rectangle(282,510,180,40)); start.Font=new Font("맑은 고딕",12f,FontStyle.Bold);
             AcceptButton=start;
 
@@ -85,6 +86,7 @@ namespace Esl {
             replays.Click+=delegate { if(ReplaysRequested!=null)ReplaysRequested(); };
             change.Click+=delegate { if(FolderRequested!=null)FolderRequested(); };
             update.Click+=delegate { if(UpdateRequested!=null)UpdateRequested(); };
+            history.Click+=delegate { using(var f=new PatchNotesForm(Icon)){ f.TopMost=TopMost; f.ShowDialog(this); } };
             Shown+=delegate { start.Focus(); };
         }
 

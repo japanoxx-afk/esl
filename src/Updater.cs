@@ -18,6 +18,7 @@ namespace Esl {
     public static class Updater {
         static string LatestUrl { get { return "https://api.github.com/repos/"+AppInfo.Repository+"/releases/latest"; } }
         static bool busy;
+        static Version declined; // 이번 실행에서 '아니요'를 고른 버전은 자동으로 다시 묻지 않습니다
 
         public static Version ParseTag(string tag) {
             Version v;
@@ -42,6 +43,13 @@ namespace Esl {
             return u.AbsoluteUri;
         }
 
+        // 교체 대상이 이 코드가 들어 있는 런처 파일 자신인지 확인합니다. 다른 프로그램이 런처 코드를 불러 실행하면
+        // Application.ExecutablePath가 그 프로그램을 가리키므로, 확인 없이 교체하면 남의 파일을 덮어씁니다.
+        public static bool IsLauncher(string exe) {
+            var entry=System.Reflection.Assembly.GetEntryAssembly();
+            return entry==typeof(Updater).Assembly&&String.Equals(Path.GetFullPath(entry.Location),Path.GetFullPath(exe),StringComparison.OrdinalIgnoreCase);
+        }
+
         // 시작 시 한 번 오래된 교체 파일을 정리합니다.
         // 업데이트 직후에는 이전 프로세스가 아직 끝나지 않았을 수 있어 잠시 재시도합니다.
         public static void CleanupOld() {
@@ -55,7 +63,9 @@ namespace Esl {
         }
 
         public static async Task<bool> CheckAsync(IWin32Window owner,bool interactive,Action<string> status) {
-            if(busy)return false; busy=true;
+            if(busy)return false;
+            if(!IsLauncher(Application.ExecutablePath)) { Log.Write("업데이트 안 함: 실행 파일이 런처가 아닙니다 "+Application.ExecutablePath); return false; }
+            busy=true;
             try {
                 status("업데이트 확인 중…");
                 GitRelease release;
@@ -68,11 +78,13 @@ namespace Esl {
                 }
                 var latest=release==null||release.draft||release.prerelease?null:ParseTag(release.tag_name);
                 if(latest==null)throw new IOException("릴리스 정보를 읽을 수 없습니다.");
-                if(latest<=new Version(AppInfo.Version)) { status("최신 버전입니다 (v"+AppInfo.Version+")."); return false; }
+                if(latest<=new Version(AppInfo.Version)) { status("최신 버전입니다: v"+PatchNotes.CurrentLabel); return false; }
+
+                if(!interactive&&latest==declined) { status("새 버전 v"+latest+"이(가) 있습니다. '지금 업데이트 확인'을 누르면 설치합니다."); return false; }
 
                 string notes=(release.body??"").Trim(); if(notes.Length>800)notes=notes.Substring(0,800)+"…";
-                if(MessageBox.Show(owner,"새 런처 v"+latest+"이(가) 있습니다. (현재 v"+AppInfo.Version+")\n\n"+notes+"\n\n지금 업데이트할까요?",
-                    "런처 업데이트",MessageBoxButtons.YesNo,MessageBoxIcon.Information)!=DialogResult.Yes) { status("업데이트를 건너뛰었습니다."); return false; }
+                if(MessageBox.Show(owner,"새 런처가 있습니다: v"+PatchNotes.Label(release.body,latest.ToString())+"\n현재 버전: v"+PatchNotes.CurrentLabel+"\n\n"+notes+"\n\n지금 업데이트할까요?",
+                    "런처 업데이트",MessageBoxButtons.YesNo,MessageBoxIcon.Information)!=DialogResult.Yes) { declined=latest; status("업데이트를 건너뛰었습니다."); return false; }
 
                 string exe=Application.ExecutablePath,dir=Path.GetDirectoryName(exe);
                 string download=Path.Combine(dir,AppInfo.LauncherAsset+".download");
@@ -105,6 +117,7 @@ namespace Esl {
 
         // 실행 중인 EXE는 이름 변경이 가능하므로 .old로 옮긴 뒤 새 파일을 넣고, 실패하면 되돌립니다.
         public static void Install(string exe,string download) {
+            if(!IsLauncher(exe))throw new InvalidOperationException("런처가 아닌 파일은 교체하지 않습니다: "+exe);
             string old=exe+".old";
             if(File.Exists(old))File.Delete(old);
             File.Move(exe,old);
