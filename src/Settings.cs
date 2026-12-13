@@ -7,7 +7,7 @@ namespace Esl {
     public sealed class Settings {
         public const string RtsArena="rtsarena",Chungmugong="chungmugong";
         public string GameFolder;
-        public string NetServer=RtsArena; // 인터넷 대전(HQNET) 서버. 리플레이 업로드는 어느 쪽이든 rtsarena로 갑니다
+        public string MatchServer=Chungmugong; // 인터넷 대전(HQNET) 서버. 리플레이 업로드는 어느 쪽이든 rtsarena로 갑니다
         public bool AutoUpdate=true;
         public bool RecordReplays=true;
         public bool SkipIntro=true;

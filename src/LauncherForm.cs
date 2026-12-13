@@ -54,9 +54,9 @@ namespace Esl {
 
             Title("대전 서버",262);
             servers.Bounds=new Rectangle(0,286,480,28); Controls.Add(servers);
-            bool original=settings.NetServer==Settings.Chungmugong;
-            Option(arena,"rtsarena",2,!original,servers); arena.Width=110;
-            Option(chungmu,"충무공넷 (기존 프리배틀넷)",2,original,servers); chungmu.Left=150; chungmu.Width=290;
+            bool original=settings.MatchServer!=Settings.RtsArena;
+            Option(chungmu,"충무공넷 (기존 프리배틀넷)",2,original,servers); chungmu.Width=220;
+            Option(arena,"rtsarena",2,!original,servers); arena.Left=260; arena.Width=110;
 
             Title("게임",324);
             Option(intro,"인트로 영상 건너뛰기",350,settings.SkipIntro);
@@ -85,7 +85,7 @@ namespace Esl {
                 settings.Windowed=windowed.Checked; settings.WindowScale=Scales[scale.SelectedIndex]; settings.LockMouse=lockMouse.Checked;
                 scale.Enabled=lockMouse.Enabled=windowed.Checked;
                 settings.WideScreen=wide.Checked; settings.SkipIntro=intro.Checked; settings.RecordReplays=record.Checked; settings.HeroProfile=hero.Checked;
-                settings.NetServer=chungmu.Checked?Settings.Chungmugong:Settings.RtsArena;
+                settings.MatchServer=chungmu.Checked?Settings.Chungmugong:Settings.RtsArena;
                 settings.AutoUpdate=autoUpdate.Checked; settings.ReplaySpeed=Speeds[speed.SelectedIndex]; settings.Save();
                 if(gameRunning)SetStatus("바꾼 설정은 게임을 껐다가 다시 켜면 적용됩니다.");
             };
