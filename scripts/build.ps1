@@ -19,9 +19,9 @@ $secretFile=Join-Path $obj 'ArenaSecret.cs'
 $escaped=($arenaToken -replace '\\','\\' -replace '"','\"')
 Set-Content -LiteralPath $secretFile -Encoding UTF8 -Value ('namespace Esl { static class ArenaSecret { internal const string Token="'+$escaped+'"; } }')
 $sources+=$secretFile
-& $csc /nologo /target:winexe /platform:x86 /optimize+ /codepage:65001 `
+& $csc /nologo /target:winexe /platform:x86 /optimize+ /codepage:65001 /win32icon:"$root\assets\launcher.ico" `
   /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll `
-  /reference:System.Net.Http.dll /reference:System.IO.Compression.dll /reference:System.Management.dll /reference:Microsoft.VisualBasic.dll /resource:"$out\esl_menu.dll,Esl.MenuHook" /resource:"$root\PATCHNOTES.md,Esl.PatchNotes" `
+  /reference:System.Net.Http.dll /reference:System.IO.Compression.dll /reference:System.Management.dll /reference:Microsoft.VisualBasic.dll /resource:"$out\esl_menu.dll,Esl.MenuHook" /resource:"$root\PATCHNOTES.md,Esl.PatchNotes" /resource:"$root\assets\launcher.ico,Esl.LauncherIcon" `
   /out:"$out\ESLLauncher.exe" $sources
 if($LASTEXITCODE -ne 0){throw 'Compile failed'}
 $hash=(Get-FileHash "$out\ESLLauncher.exe" -Algorithm SHA256).Hash.ToLowerInvariant()

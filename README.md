@@ -77,4 +77,6 @@ Windows의 .NET Framework 4.x 컴파일러(`csc.exe`)만 필요합니다.
 ./scripts/build.ps1
 ```
 
+런처 아이콘은 `assets/launcher.ico`(16~256px)이고, 큰 원본 그림은 `assets/launcher.png`입니다. 빌드 때 실행 파일 아이콘과 내장 리소스로 함께 들어갑니다.
+
 결과는 `dist/`에 생성됩니다. `src/AppInfo.cs`의 `Version`을 올려 `main`에 push하면 GitHub Actions가 빌드 후 `v<Version>` 릴리스에 `ESLLauncher.exe`와 `.sha256`을 올리고, 실행 중인 런처들이 다음 시작 때 업데이트합니다.
