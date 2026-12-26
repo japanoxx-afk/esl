@@ -56,6 +56,13 @@ jobs:
       - name: 시험 — 게임이 바로 끝난 까닭과 에러리포트
         shell: pwsh
         run: python tests/report/run.py
+      - name: 시험 — 화면 옵션
+        shell: pwsh
+        run: python tests/window/run.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-window
+          path: dist/launcher-window.png
 
   # PR 브랜치에서도 런처를 빌드해 받아 볼 수 있게 한다 (릴리스는 release.yml 이 main 에서만 만든다).
   build:
