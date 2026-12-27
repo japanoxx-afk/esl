@@ -38,6 +38,12 @@ def main(path):
         assert at(clear - 14, 9) == bytes.fromhex("6a006a006a006a0056"), hex(clear)   # push 0 x4, push esi (slot)
     assert at(0x4A3B63, 8) == bytes.fromhex("6689944196 0c0000".replace(" ", ""))     # slots at +0xC96 of 0x892410
     assert 0x892F00 <= 0x892410 + 0xC96 < 0x899400                                    # inside hashSkip
+    # background music (src/GameConfig.cs): settings block 0x669590, 0x75 dwords = config.hq; +8 switches the music
+    assert at(0x416534, 5) == bytes.fromhex("b975000000") and at(0x416550, 3) == bytes.fromhex("894208")   # default on
+    for site, play in ((0x41B7AF, 0x41B7B7), (0x42497B, 0x424984)):                   # battle start, load / playback
+        assert struct.unpack("<I", at(site + 2, 4))[0] == 0x669598, hex(site)
+        assert call_target(play) == 0x406500, hex(play)
+    assert at(0x4D2300, 5) == bytes.fromhex("a198956600")                             # the check box of the settings screen
     print("OK")
 
 
